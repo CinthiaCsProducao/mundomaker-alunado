@@ -122,7 +122,7 @@ export default function TransicoesFila({ escolas, onFechar, onCriar, onMudou, on
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(220px,1fr))", gap: "12px 22px" }}>
                 <Linha r="CNPJ" v={d.cnpj} />
                 <Linha r="Endereço" v={[d.logradouro && `${d.logradouro}${d.numero ? ", " + d.numero : ""}${d.complemento ? " — " + d.complemento : ""}`, d.bairro, [d.cidade, d.uf].filter(Boolean).join("/"), d.cep].filter(Boolean).join(" · ")} />
-                <Linha r="Contato principal" v={[d.contato_nome, d.contato_cargo].filter(Boolean).join(" — ")} />
+                <Linha r="Contato principal da escola" v={[d.contato_nome, d.contato_cargo].filter(Boolean).join(" — ")} />
                 <Linha r="E-mail do contato" v={d.contato_email} />
                 <Linha r="Telefone do contato" v={d.contato_telefone} />
                 <Linha r="Alunos contratados" v={d.num_alunos} />

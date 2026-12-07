@@ -197,7 +197,7 @@ export default function TransicaoComercial() {
           </div>
 
           <div style={S.card}>
-            <h2 style={S.h2}>3. Contato principal</h2>
+            <h2 style={S.h2}>3. Contato principal da escola</h2>
             <div style={S.grid2}>
               {campo("contato_nome", "Nome do contato")}
               {campo("contato_cargo", "Cargo", { opcional: true })}
