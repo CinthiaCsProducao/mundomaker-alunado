@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "./supabaseClient";
 import { mapTipo } from "./programaTipo";
 import { useAssinados, auditar, caminhoDoArquivo } from "./storageSeguro";
+import TransicoesFila from "./TransicoesFila";
 
 const font = "'Figtree','Circular Std','Segoe UI',system-ui,sans-serif";
 const fontB = "'Barlow','DIN Round Pro','Segoe UI',system-ui,sans-serif";
@@ -2105,6 +2106,15 @@ export default function BaseEscolas({ onVoltar, equipeLogada, limitado = false, 
   const [verContratos, setVerContratos] = useState(false);
   const [verAniv, setVerAniv] = useState(false);
   const [verProj, setVerProj] = useState(false);
+  const [verTrans, setVerTrans] = useState(false);
+  const [transPend, setTransPend] = useState(0);
+
+  const contarTransicoes = useCallback(async () => {
+    if (limitado) return;
+    const { count } = await supabase.from("transicoes_comercial").select("id", { count: "exact", head: true }).eq("status", "pendente");
+    setTransPend(count || 0);
+  }, [limitado]);
+  useEffect(() => { contarTransicoes(); }, [contarTransicoes]);
 
   const carregar = useCallback(async () => {
     setLoading(true);
@@ -2158,6 +2168,70 @@ export default function BaseEscolas({ onVoltar, equipeLogada, limitado = false, 
     try { await remover("signatures", data.assinaturas); await remover("calendars", data.calendarios); } catch (e) { /* melhor esforço */ }
     setConfirm(null);
     alert(`Formulário excluído: ${data.envios} envio(s), ${data.series} série(s), ${data.turmas} turma(s).`);
+  }
+
+  // Cria a escola na base a partir de um "Documento de Transição" do Comercial (fila de aprovação)
+  async function criarDeTransicao(t) {
+    const d = t.dados || {};
+    const cnpjD = String(d.cnpj || "").replace(/\D/g, "");
+    const cnpjFmt = cnpjD.length === 14 ? cnpjD.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5") : d.cnpj || "";
+
+    const base = gerarId(d.nome || "escola") || "escola";
+    const idsUsados = new Set(escolas.map(e => String(e.id)));
+    let id = base, n = 2;
+    while (idsUsados.has(id)) { id = `${base}-${n}`; n++; }
+
+    const prog = String(d.programa || "");
+    const tipo = prog.startsWith("Oficina") ? "MakerLab Oficina" : prog.startsWith("Class") ? "MakerLab Class" : prog === "TechLab" ? "TechLab" : "";
+    const periodicidade = prog === "Oficina - Quinzenal" ? "Quinzenal" : prog === "Oficina - Semanal" ? "Semanal" : "";
+    const alunos = Number(d.num_alunos) || 0;
+    const cluster = alunos >= 500 ? "Diamante" : alunos >= 300 ? "Ouro" : alunos >= 100 ? "Prata" : "Bronze";
+    const agora = new Date().toISOString();
+    const { data: sess } = await supabase.auth.getSession();
+    const quem = sess?.session?.user?.email || "—";
+
+    const logr = [d.logradouro, d.complemento].filter(Boolean).join(" — ");
+    const texto = [
+      "DOCUMENTO DE TRANSIÇÃO — Comercial para Sucesso do Cliente",
+      `Enviado por: ${d.vendedor_nome || "—"} (${d.vendedor_email || "—"}) em ${new Date(t.criado_em).toLocaleString("pt-BR")}`,
+      `Programa: ${d.programa || "—"}`,
+      `Alunos contratados: ${alunos}`,
+      `Segmento de ensino: ${(d.segmentos || []).join(", ") || "—"}`,
+      `Duração de aula: ${d.duracao_aula || "—"}`,
+      `Serviço de arquitetura: ${d.usa_arquitetura || "—"}`,
+      `Formação: ${d.formacao_local || "—"}`,
+      `Contato principal: ${[d.contato_nome, d.contato_cargo].filter(Boolean).join(" — ")} · ${d.contato_email || "—"} · ${d.contato_telefone || "—"}`,
+      "",
+      "Contexto de negociação:",
+      d.contexto || "—",
+      ...(prog === "PensAÍ" ? ["", "Obs.: programa PensAÍ não tem Tipo na Base Escolas; conferir o campo Tipo."] : []),
+    ].join("\n");
+
+    const data = {
+      id, nome: d.nome, cnpj: cnpjFmt, status: "Ativo", idioma: "Português",
+      tipo, periodicidade, cluster,
+      conteudo: prog,
+      contratoAlunado: alunos,
+      validade: d.validade || "",
+      logradouro: logr, numero: d.numero || "", bairro: d.bairro || "", cidade: d.cidade || "", uf: d.uf || "", cep: d.cep || "",
+      telefone: d.contato_telefone || "", email: d.contato_email || "",
+      contatos: [{ nome: d.contato_nome || "", cargo: d.contato_cargo || "", email: d.contato_email || "", telefone: d.contato_telefone || "", turma: "", aniversario: "" }],
+      series: {},
+      observacoes: [{
+        id: Date.now().toString(), data: agora.slice(0, 10), criado_em: agora,
+        autor: "Comercial", texto, midia: [], documentos: [],
+      }],
+      atualizadoEm: agora,
+    };
+
+    const { error } = await supabase.from("base_escolas").insert([{ id, data }]);
+    if (error) throw new Error(error.message);
+    const { error: e2 } = await supabase.from("transicoes_comercial")
+      .update({ status: "criada", escola_id: id, tratado_por: quem, tratado_em: agora }).eq("id", t.id);
+    if (e2) throw new Error("Escola criada, mas não foi possível marcar o envio como criado: " + e2.message);
+    auditar("criar_escola_transicao", "base_escolas", id);
+    setEscolas(prev => [...prev, { id, ...data }].sort((a, b) => (a.nome || "").localeCompare(b.nome || "")));
+    return id;
   }
 
   async function criarEscola(form) {
@@ -2372,18 +2446,24 @@ export default function BaseEscolas({ onVoltar, equipeLogada, limitado = false, 
             {opts.map(o=><option key={o}>{o}</option>)}
           </select>
         ))}
-        <button onClick={()=>{ setVerContratos(v=>!v); setVerAniv(false); setVerProj(false); }}
+        <button onClick={()=>{ setVerContratos(v=>!v); setVerAniv(false); setVerProj(false); setVerTrans(false); }}
           style={{ background:verContratos?PRETO:"#fff",color:verContratos?"#fff":PRETO,border:"2px solid "+(verContratos?PRETO:"#DCDDDE"),borderRadius:6,padding:"9px 16px",fontSize:14,fontWeight:800,fontFamily:font,cursor:"pointer" }}>
           📅 Contratos a vencer
         </button>
-        <button onClick={()=>{ setVerAniv(v=>!v); setVerContratos(false); setVerProj(false); }}
+        <button onClick={()=>{ setVerAniv(v=>!v); setVerContratos(false); setVerProj(false); setVerTrans(false); }}
           style={{ background:verAniv?PRETO:"#fff",color:verAniv?"#fff":PRETO,border:"2px solid "+(verAniv?PRETO:"#DCDDDE"),borderRadius:6,padding:"9px 16px",fontSize:14,fontWeight:800,fontFamily:font,cursor:"pointer" }}>
           🎂 Aniversariantes do mês
         </button>
-        <button onClick={()=>{ setVerProj(v=>!v); setVerContratos(false); setVerAniv(false); }}
+        <button onClick={()=>{ setVerProj(v=>!v); setVerContratos(false); setVerAniv(false); setVerTrans(false); }}
           style={{ background:verProj?PRETO:"#fff",color:verProj?"#fff":PRETO,border:"2px solid "+(verProj?PRETO:"#DCDDDE"),borderRadius:6,padding:"9px 16px",fontSize:14,fontWeight:800,fontFamily:font,cursor:"pointer" }}>
           📋 Projetos por escola
         </button>
+        {!limitado && (
+        <button onClick={()=>{ setVerTrans(v=>!v); setVerContratos(false); setVerAniv(false); setVerProj(false); }}
+          style={{ background:verTrans?PRETO:"#fff",color:verTrans?"#fff":PRETO,border:"2px solid "+(verTrans?PRETO:"#DCDDDE"),borderRadius:6,padding:"9px 16px",fontSize:14,fontWeight:800,fontFamily:font,cursor:"pointer" }}>
+          📥 Transições{transPend>0 && <span style={{ marginLeft:6,background:"#D81E27",color:"#fff",borderRadius:999,padding:"1px 7px",fontSize:11 }}>{transPend}</span>}
+        </button>
+        )}
         {!limitado && (
         <button onClick={()=>setNovaModal(true)}
           style={{ background:VERDE,color:PRETO,border:"none",borderRadius:6,padding:"10px 16px",fontSize:14,fontWeight:800,fontFamily:font,cursor:"pointer" }}>
@@ -2416,8 +2496,18 @@ export default function BaseEscolas({ onVoltar, equipeLogada, limitado = false, 
         />
       )}
 
+      {verTrans && !limitado && (
+        <TransicoesFila
+          escolas={escolas}
+          onFechar={()=>setVerTrans(false)}
+          onCriar={criarDeTransicao}
+          onMudou={contarTransicoes}
+          onAbrir={(e)=>{ setSel(e); setTab("cad"); setVerTrans(false); }}
+        />
+      )}
+
       {/* Layout principal */}
-      {!verContratos && !verAniv && !verProj && (
+      {!verContratos && !verAniv && !verProj && !verTrans && (
       <div className={"be-layout"+(sel?" tem-sel":"")} style={{ maxWidth:1400,margin:"0 auto",padding:"0 clamp(16px,4vw,40px) 40px",display:"grid",gridTemplateColumns:sel?"minmax(300px,380px) 1fr":"1fr",gap:20,alignItems:"start" }}>
         {/* Lista */}
         <div className="be-lista" style={{ background:"#fff",borderRadius:6,overflow:"hidden",position:"sticky",top:0 }}>
