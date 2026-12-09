@@ -4,6 +4,7 @@ import { supabase } from "./supabaseClient";
 import { mapTipo } from "./programaTipo";
 import { useAssinados, auditar, caminhoDoArquivo } from "./storageSeguro";
 import TransicoesFila from "./TransicoesFila";
+import { abrirPDFTransicao, camposTransicao, fmtDataHora } from "./transicaoPdf";
 
 const font = "'Figtree','Circular Std','Segoe UI',system-ui,sans-serif";
 const fontB = "'Barlow','DIN Round Pro','Segoe UI',system-ui,sans-serif";
@@ -927,11 +928,20 @@ function HistoricoTab({ escola, supabaseClient, autor, onSave }) {
             <div>
               <div style={{ fontWeight: 800, fontSize: 13, fontFamily: font }}>{post.autor || "—"}</div>
               <div style={{ fontSize: 11, color: "#888", fontFamily: font }}>
-                {fmtData(post.criado_em || post.data)}
+                {post.transicao ? `Preenchido em ${fmtDataHora(post.transicao.enviado_em || post.criado_em)}` : fmtData(post.criado_em || post.data)}
                 {post.editado_em && <span> · editado por {post.editado_por || "—"} em {fmtData(post.editado_em)}</span>}
               </div>
             </div>
+            {post.transicao && (
+              <span style={{ background: "#231F20", color: "#39DF18", fontSize: 10, fontWeight: 800, fontFamily: font, letterSpacing: ".06em", textTransform: "uppercase", padding: "3px 8px", borderRadius: 4 }}>Documento de Transição</span>
+            )}
             <div style={{ flex: 1 }} />
+            {post.transicao && (
+              <button onClick={() => abrirPDFTransicao(post.transicao, post.transicao.enviado_em || post.criado_em)} title="Abrir o formulário em PDF"
+                style={{ background: VERDE_LOCAL, border: "none", borderRadius: 6, padding: "6px 12px", fontSize: 12, fontWeight: 800, fontFamily: font, cursor: "pointer", color: PRETO_LOCAL }}>
+                ⬇ PDF
+              </button>
+            )}
             {editKey !== chaveDe(post) && (
               <button onClick={() => iniciarEdicao(post)} title="Editar publicação"
                 style={{ background: "#F1F2F2", border: "none", borderRadius: 6, padding: "6px 12px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer", color: PRETO_LOCAL }}>
@@ -1006,6 +1016,26 @@ function HistoricoTab({ escola, supabaseClient, autor, onSave }) {
                   {salvandoEdit ? "Salvando..." : "Salvar alterações"}
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Documento de Transição (respostas do Comercial) */}
+          {post.transicao && (
+            <div style={{ margin: "4px 16px 12px", border: "1px solid #DCDDDE", borderLeft: "4px solid #39DF18", borderRadius: 6, padding: "12px 14px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(210px,1fr))", gap: "10px 20px" }}>
+                {camposTransicao(post.transicao).map(([l, v]) => (
+                  <div key={l} style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, fontFamily: font, letterSpacing: ".05em", textTransform: "uppercase", color: "#888" }}>{l}</div>
+                    <div style={{ fontSize: 13, fontFamily: fontB, fontWeight: 600, overflowWrap: "anywhere" }}>{String(v)}</div>
+                  </div>
+                ))}
+              </div>
+              {post.transicao.contexto && (
+                <div style={{ marginTop: 12 }}>
+                  <div style={{ fontSize: 10, fontWeight: 700, fontFamily: font, letterSpacing: ".05em", textTransform: "uppercase", color: "#888" }}>Contexto de negociação</div>
+                  <div style={{ fontSize: 13, fontFamily: fontB, whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{post.transicao.contexto}</div>
+                </div>
+              )}
             </div>
           )}
 
@@ -2192,19 +2222,8 @@ export default function BaseEscolas({ onVoltar, equipeLogada, limitado = false, 
 
     const logr = [d.logradouro, d.complemento].filter(Boolean).join(" — ");
     const texto = [
-      "DOCUMENTO DE TRANSIÇÃO — Comercial para Sucesso do Cliente",
-      `Enviado por: ${d.vendedor_nome || "—"} (${d.vendedor_email || "—"}) em ${new Date(t.criado_em).toLocaleString("pt-BR")}`,
-      `Programa: ${d.programa || "—"}`,
-      `Alunos contratados: ${alunos}`,
-      `Segmento de ensino: ${(d.segmentos || []).join(", ") || "—"}`,
-      `Duração de aula: ${d.duracao_aula || "—"}`,
-      `Serviço de arquitetura: ${d.usa_arquitetura || "—"}`,
-      `Formação: ${d.formacao_local || "—"}`,
-      `Contato principal: ${[d.contato_nome, d.contato_cargo].filter(Boolean).join(" — ")} · ${d.contato_email || "—"} · ${d.contato_telefone || "—"}`,
-      "",
-      "Contexto de negociação:",
-      d.contexto || "—",
-      ...(prog === "PensAÍ" ? ["", "Obs.: programa PensAÍ não tem Tipo na Base Escolas; conferir o campo Tipo."] : []),
+      `Formulário enviado pelo Comercial (${d.vendedor_nome || "—"}${d.vendedor_email ? ", " + d.vendedor_email : ""}).`,
+      ...(prog === "PensAÍ" ? ["Obs.: programa PensAÍ não tem Tipo na Base Escolas; conferir o campo Tipo."] : []),
     ].join("\n");
 
     const data = {
@@ -2218,8 +2237,10 @@ export default function BaseEscolas({ onVoltar, equipeLogada, limitado = false, 
       contatos: [{ nome: d.contato_nome || "", cargo: d.contato_cargo || "", email: d.contato_email || "", telefone: d.contato_telefone || "", turma: "", aniversario: "" }],
       series: {},
       observacoes: [{
-        id: Date.now().toString(), data: agora.slice(0, 10), criado_em: agora,
-        autor: "Comercial", texto, midia: [], documentos: [],
+        id: Date.now().toString(), data: String(t.criado_em || agora).slice(0, 10), criado_em: t.criado_em || agora,
+        autor: d.vendedor_nome ? `${d.vendedor_nome} (Comercial)` : "Comercial", texto, midia: [], documentos: [],
+        tipo: "transicao",
+        transicao: { ...d, enviado_em: t.criado_em || agora, transicao_id: t.id },
       }],
       atualizadoEm: agora,
     };

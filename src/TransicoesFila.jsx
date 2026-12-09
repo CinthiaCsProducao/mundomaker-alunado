@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "./supabaseClient";
+import { abrirPDFTransicao } from "./transicaoPdf";
 
 const font  = "'Figtree','Circular Std','Segoe UI',system-ui,sans-serif";
 const fontB = "'Barlow','DIN Round Pro','Segoe UI',system-ui,sans-serif";
@@ -110,6 +111,8 @@ export default function TransicoesFila({ escolas, onFechar, onCriar, onMudou, on
                 <span style={{ fontSize: 12, color: "#6D6E71", fontFamily: fontB }}>
                   {fmtQuando(t.criado_em)} · por {d.vendedor_nome} {d.vendedor_email ? `(${d.vendedor_email})` : ""}
                 </span>
+                <button onClick={() => abrirPDFTransicao(d, t.criado_em)}
+                  style={{ marginLeft: "auto", background: "#F1F2F2", border: "none", borderRadius: 6, padding: "5px 12px", fontSize: 12, fontWeight: 800, fontFamily: font, cursor: "pointer" }}>⬇ PDF</button>
               </div>
 
               {dup && (
