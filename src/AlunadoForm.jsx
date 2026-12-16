@@ -4,7 +4,7 @@ import { mapTipo } from "./programaTipo";
 
 const TURMAS = ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P"];
 const SERIES_OPCOES = [
-  "Ed. Infantil","Infantil 5 anos",
+  "Infantil G4","Infantil G5",
   "1º ano EF","2º ano EF","3º ano EF","4º ano EF","5º ano EF",
   "6º ano EF","7º ano EF","8º ano EF","9º ano EF",
   "1º ano EM","2º ano EM","3º ano EM",

@@ -22,8 +22,8 @@ const STATUS_OPTS = ["Ativo", "Inativo"];
 const TIPO_OPTS = ["MakerLab", "MakerLab Class", "MakerLab Oficina", "TechLab", "MakerLab Oficina Inventores do Futuro"];
 const IDIOMA_OPTS = ["Português", "Inglês"];
 const PERIOD_OPTS = ["Semanal", "Quinzenal", "Mensal"];
-const SERIES_KEYS = ["ei","s1","s2","s3","s4","s5","s6","s7","s8","s9","em1","em2","em3"];
-const SERIES_LABEL = { ei:"Ed. Infantil",s1:"1º ano",s2:"2º ano",s3:"3º ano",s4:"4º ano",s5:"5º ano",s6:"6º ano",s7:"7º ano",s8:"8º ano",s9:"9º ano",em1:"1º EM",em2:"2º EM",em3:"3º EM" };
+const SERIES_KEYS = ["g4","ei","s1","s2","s3","s4","s5","s6","s7","s8","s9","em1","em2","em3"];
+const SERIES_LABEL = { g4:"Infantil G4",ei:"Infantil G5",s1:"1º ano",s2:"2º ano",s3:"3º ano",s4:"4º ano",s5:"5º ano",s6:"6º ano",s7:"7º ano",s8:"8º ano",s9:"9º ano",em1:"1º EM",em2:"2º EM",em3:"3º EM" };
 
 // Aniversário guardado só com dia e mês: "MM-DD". Também lê o formato antigo
 // "AAAA-MM-DD" de datas já salvas.
@@ -205,7 +205,8 @@ function Field({ label, value }) {
 // ── Alunado tab (dados ao vivo) ───────────────────────────────────
 function serieParaChave(serie) {
   const s = (serie||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").trim();
-  if (/infant|^ei$|ed.*infant|^g\d/.test(s)) return "ei";
+  if (/(^|[^a-z0-9])g\s*4($|[^a-z0-9])|infant\D*4($|\D)/.test(s)) return "g4";   // Infantil G4
+  if (/infant|^ei$|ed.*infant|^g\d/.test(s)) return "ei";                         // Infantil G5 (e nomes antigos: Ed. Infantil, EI...)
   if (/^1[º°o]?\s*(ano|serie)|^primeiro/.test(s)) return "s1";
   if (/^2[º°o]?\s*(ano|serie)|^segundo/.test(s)) return "s2";
   if (/^3[º°o]?\s*(ano|serie)|^terceiro/.test(s)) return "s3";
@@ -270,7 +271,7 @@ function AlunadoTab({ escola, supabaseClient, onEditContrato, onEditMatriz }) {
     <div>
       <div style={{ display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:12,marginBottom:20 }}>
         {[
-          {label:"EI ao 9º", value:total},
+          {label:"Infantil ao 9º", value:total},
           {label:"Ensino Médio", value:totalEM},
           {label:"Contrato", value:escola.contratoAlunado||"—"},
           {label:"Diferença", value:diff>0?"+"+diff:diff, destaque:diff!==0},

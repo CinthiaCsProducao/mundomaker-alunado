@@ -918,9 +918,10 @@ function EscolasDashboard({ onVoltar }) {
 }
 
 // ─── Base Escolas Dashboard ──────────────────────────────────
-// Compara séries escritas de jeitos diferentes: "1º ano", "1º ano EF", "EI", "Ed. Infantil"...
+// Compara séries escritas de jeitos diferentes: "1º ano", "1º ano EF", "Infantil G4", "Infantil G5", "EI", "Ed. Infantil"...
 function chaveSerieSimples(t) {
   const x = String(t || "").toLowerCase();
+  if (/(^|[^a-z0-9])g\s*4($|[^a-z0-9])|infantil\D*4($|\D)/.test(x)) return "g4";
   if (/infantil|^\s*ei\b|educa/.test(x)) return "ei";
   const n = (x.match(/\d/) || [""])[0];
   if (/m[eé]dio|\bem\b/.test(x)) return "em" + n;

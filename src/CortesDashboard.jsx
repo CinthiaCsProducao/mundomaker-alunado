@@ -30,7 +30,8 @@ const PROF_EXCECOES = {
 
 function serieParaChave(serie) {
   const s = (serie || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
-  if (/infant|^ei$|ed.*infant|^g\d/.test(s)) return "ei";
+  if (/(^|[^a-z0-9])g\s*4($|[^a-z0-9])|infant\D*4($|\D)/.test(s)) return "g4";   // Infantil G4
+  if (/infant|^ei$|ed.*infant|^g\d/.test(s)) return "ei";                         // Infantil G5 (e nomes antigos)
   if (/^1[ºo°]?\s*(ano|serie)|^primeiro/.test(s))  return "s1";
   if (/^2[ºo°]?\s*(ano|serie)|^segundo/.test(s))   return "s2";
   if (/^3[ºo°]?\s*(ano|serie)|^terceiro/.test(s))  return "s3";
