@@ -28,6 +28,38 @@ export default function TransicoesFila({ escolas, onFechar, onCriar, onMudou, on
   const [mostrar, setMostrar] = useState("pendente");
   const [ocupado, setOcupado] = useState(null);
 
+  // Link público e código de acesso do formulário (o código só aparece/muda para administradores)
+  const linkForm = `${window.location.origin}/comercial`;
+  const [copiado, setCopiado] = useState(false);
+  const [codigo, setCodigo] = useState(null);        // null = sem permissão ou carregando
+  const [mostrarCod, setMostrarCod] = useState(false);
+  const [trocando, setTrocando] = useState(false);
+  const [novoCod, setNovoCod] = useState("");
+  const [salvandoCod, setSalvandoCod] = useState(false);
+  const [msgCod, setMsgCod] = useState("");
+
+  useEffect(() => {
+    supabase.rpc("obter_codigo_transicao").then(({ data, error }) => { if (!error && data) setCodigo(String(data)); });
+  }, []);
+
+  async function copiarLink() {
+    try { await navigator.clipboard.writeText(linkForm); } catch (e) { window.prompt("Copie o link:", linkForm); }
+    setCopiado(true);
+    setTimeout(() => setCopiado(false), 2000);
+  }
+
+  async function salvarCodigo() {
+    const v = novoCod.trim();
+    if (v.length < 4 || v.length > 30) { setMsgCod("O código precisa ter de 4 a 30 caracteres."); return; }
+    if (!window.confirm("Trocar o código de acesso do formulário? Quem tinha o código antigo deixa de entrar.")) return;
+    setSalvandoCod(true); setMsgCod("");
+    const { data, error } = await supabase.rpc("trocar_codigo_transicao", { p_novo: v });
+    setSalvandoCod(false);
+    if (error || !data?.ok) { setMsgCod("Não foi possível trocar: " + (error?.message || "confira o código.")); return; }
+    setCodigo(v); setTrocando(false); setNovoCod(""); setMostrarCod(false);
+    alert("Código trocado. Avise o Comercial e atualize o POP.");
+  }
+
   const carregar = useCallback(async () => {
     setLoading(true);
     const { data, error } = await supabase.from("transicoes_comercial").select("*").order("criado_em", { ascending: false }).limit(200);
@@ -90,8 +122,47 @@ export default function TransicoesFila({ escolas, onFechar, onCriar, onMudou, on
             <button onClick={onFechar} style={{ background: "none", border: "none", fontSize: 22, cursor: "pointer", color: "#6D6E71" }}>×</button>
           </div>
         </div>
-        <div style={{ fontSize: 13, color: "#6D6E71", fontFamily: fontB, marginBottom: 16 }}>
+        <div style={{ fontSize: 13, color: "#6D6E71", fontFamily: fontB, marginBottom: 12 }}>
           Ao criar, a escola entra na Base Escolas com os campos preenchidos e todas as respostas ficam no Histórico dela.
+        </div>
+
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", background: "#F1F2F2", borderRadius: 6, padding: "10px 14px", marginBottom: 16 }}>
+          <span style={{ fontSize: 12, fontWeight: 800, fontFamily: font, textTransform: "uppercase", letterSpacing: ".05em", color: "#6D6E71" }}>Formulário do Comercial</span>
+          <span style={{ fontSize: 13, fontFamily: fontB, fontWeight: 600, overflowWrap: "anywhere" }}>{linkForm}</span>
+          <button onClick={copiarLink}
+            style={{ background: copiado ? VERDE : PRETO, color: copiado ? PRETO : "#fff", border: "none", borderRadius: 6, padding: "7px 14px", fontSize: 12, fontWeight: 800, fontFamily: font, cursor: "pointer" }}>
+            {copiado ? "✔ Link copiado" : "Copiar link"}
+          </button>
+          {codigo !== null && !trocando && (
+            <>
+              <span style={{ marginLeft: "auto", fontSize: 13, fontFamily: fontB }}>
+                Código de acesso: <b style={{ letterSpacing: ".1em" }}>{mostrarCod ? codigo : "••••"}</b>
+              </span>
+              <button onClick={() => setMostrarCod(v => !v)}
+                style={{ background: "none", border: "none", textDecoration: "underline", cursor: "pointer", fontSize: 12, fontWeight: 700, fontFamily: font }}>
+                {mostrarCod ? "ocultar" : "mostrar"}
+              </button>
+              <button onClick={() => { setTrocando(true); setNovoCod(""); setMsgCod(""); }}
+                style={{ background: "#fff", border: "2px solid #DCDDDE", borderRadius: 6, padding: "6px 12px", fontSize: 12, fontWeight: 800, fontFamily: font, cursor: "pointer" }}>
+                Trocar código
+              </button>
+            </>
+          )}
+          {codigo !== null && trocando && (
+            <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <input value={novoCod} onChange={e => setNovoCod(e.target.value)} placeholder="Novo código (4 a 30 caracteres)" maxLength={30} autoFocus
+                style={{ border: "2px solid #DCDDDE", borderRadius: 6, padding: "7px 10px", fontSize: 13, fontFamily: fontB, width: 230 }} />
+              <button disabled={salvandoCod} onClick={salvarCodigo}
+                style={{ background: VERDE, color: PRETO, border: "none", borderRadius: 6, padding: "7px 14px", fontSize: 12, fontWeight: 800, fontFamily: font, cursor: "pointer" }}>
+                {salvandoCod ? "Salvando..." : "Salvar"}
+              </button>
+              <button onClick={() => { setTrocando(false); setMsgCod(""); }}
+                style={{ background: "none", border: "none", textDecoration: "underline", cursor: "pointer", fontSize: 12, fontWeight: 700, fontFamily: font }}>
+                cancelar
+              </button>
+              {msgCod && <span style={{ width: "100%", textAlign: "right", color: "#B3141C", fontSize: 12, fontWeight: 700, fontFamily: fontB }}>{msgCod}</span>}
+            </div>
+          )}
         </div>
 
         {loading && <div style={{ color: "#aaa", padding: 20 }}>Carregando...</div>}
