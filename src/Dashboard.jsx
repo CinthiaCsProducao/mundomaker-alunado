@@ -2256,6 +2256,7 @@ export default function Dashboard() {
       { id: "inspiramaker", label: "Inspiramaker", show: !!perm.inspiramaker },
       { id: "projecao", label: "Projeção de Material", show: !!perm.projecao },
       { id: "cortes", label: "Conf. Cortes", show: !!perm.projecao },
+      { id: "conferencia", label: "Conferência Facilite", show: !!(perm.conferencia || isAdmin) },
       { id: "romaneio", label: "Romaneio", show: true },
       { id: "histromaneios", label: "Hist. Romaneios", show: true },
     ] },
@@ -2361,6 +2362,24 @@ export default function Dashboard() {
 
       {view === "cortes" && (
         <CortesDashboard onVoltar={() => setView("dashboard")} />
+      )}
+
+      {view === "conferencia" && (perm.conferencia || isAdmin) && (
+        <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+          <div style={{ padding: "8px 16px", background: "#f5f5f5", borderBottom: "1px solid #e0e0e0", display: "flex", alignItems: "center", gap: 12 }}>
+            <button onClick={() => setView("dashboard")}
+              style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, color: "#555", fontFamily: font }}>
+              ← Voltar ao Dashboard
+            </button>
+            <span style={{ fontSize: 13, fontWeight: 800, fontFamily: font }}>Conferência Facilite</span>
+            <a href="https://conferencia-facilite.vercel.app/" target="_blank" rel="noreferrer"
+              style={{ marginLeft: "auto", fontSize: 12, fontWeight: 700, fontFamily: font, color: "#111" }}>
+              Abrir em nova aba ↗
+            </a>
+          </div>
+          <iframe title="Conferência Facilite" src="https://conferencia-facilite.vercel.app/" allow="camera; clipboard-write; fullscreen"
+            style={{ flex: 1, width: "100%", border: "none" }} />
+        </div>
       )}
 
       {view === "romaneio" && (
