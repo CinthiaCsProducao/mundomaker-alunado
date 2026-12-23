@@ -1,0 +1,15 @@
+{
+  "_leia": "Bibliotecas que a aba usa. Some ao package.json do projeto que a recebe. O React precisa ser 19.2 ou mais novo.",
+  "dependencies": {
+    "@ui-sdk/core": "0.1.0-beta.13",
+    "@ui-sdk/react": "0.1.0-beta.13",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "typescript": "^5"
+  },
+  "peerDependencies": {
+    "react": ">=19.2",
+    "react-dom": ">=19.2"
+  }
+}

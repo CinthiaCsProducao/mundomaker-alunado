@@ -1,10 +1,12 @@
 // v2.2 - esqueci senha + reunioes + romaneio
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import BaseEscolas from "./BaseEscolas";
 import GerenciarUsuarios from "./GerenciarUsuarios";
 import CortesDashboard from "./CortesDashboard";
 import RomaneioTab from "./romaneio-tab";
 import HistoricoRomaneios from "./HistoricoRomaneios";
+import HistoricoEtiquetas from "./HistoricoEtiquetas";
+import { registrarEtiqueta, armazenamentoEtiquetas } from "./etiquetasApi";
 import PopsDocumentos from "./PopsDocumentos";
 import Familias from "./Familias";
 import CursoMaker from "./CursoMaker";
@@ -13,6 +15,7 @@ import Mapeamentos, { FaixaMapeamentos } from "./Mapeamentos";
 import SinoNotificacoes from "./Notificacoes";
 import { supabase } from "./supabaseClient";
 import { urlAssinada, auditar } from "./storageSeguro";
+const EtiquetasTab = lazy(() => import("./etiquetas-tab"));
 
 // Detecta (antes do Supabase limpar a URL) se a pessoa chegou por um link enviado por e-mail
 const VEIO_DE_LINK = typeof window !== "undefined" &&
@@ -2259,6 +2262,8 @@ export default function Dashboard() {
       { id: "conferencia", label: "Conferência Facilite", show: !!(perm.conferencia || isAdmin) },
       { id: "romaneio", label: "Romaneio", show: true },
       { id: "histromaneios", label: "Hist. Romaneios", show: true },
+      { id: "etiquetas", label: "Etiquetas", show: !!(perm.etiquetas || isAdmin) },
+      { id: "histetiquetas", label: "Hist. Etiquetas", show: !!(perm.etiquetasHistorico || isAdmin) },
     ] },
     { grupo: "Cadastros", itens: [
       { id: "baseescolas", label: "Base Escolas", show: !!perm.baseEscolas || !!perm.baseEscolasRelatos },
@@ -2394,6 +2399,31 @@ export default function Dashboard() {
             <RomaneioTab altura="calc(100vh - 41px)" onFecharRomaneio={salvarRomaneioFechado} pedidoInicial={pedidoRomaneio || undefined} />
           </div>
         </div>
+      )}
+
+      {view === "etiquetas" && (perm.etiquetas || isAdmin) && (
+        <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+          <div style={{ padding: "8px 16px", background: "#f5f5f5", borderBottom: "1px solid #e0e0e0" }}>
+            <button onClick={() => setView("dashboard")}
+              style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, color: "#555", fontFamily: font }}>
+              ← Voltar ao Dashboard
+            </button>
+          </div>
+          <div style={{ flex: 1, overflow: "hidden" }}>
+            <Suspense fallback={<div style={{ padding: 24, fontFamily: font }}>Carregando etiquetas…</div>}>
+              <EtiquetasTab
+                altura="calc(100vh - 41px)"
+                usuario={{ email: equipeLogada?.email || "", nome: equipeLogada?.equipe }}
+                onRegistrar={registrarEtiqueta}
+                armazenamento={armazenamentoEtiquetas}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
+
+      {view === "histetiquetas" && (perm.etiquetasHistorico || isAdmin) && (
+        <HistoricoEtiquetas onVoltar={() => setView("dashboard")} />
       )}
 
       {view === "histromaneios" && (
