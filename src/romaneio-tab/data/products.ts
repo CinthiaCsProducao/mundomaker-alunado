@@ -14,7 +14,7 @@ export const products: Product[] = [
     "type": "Base",
     "introdutorio": true,
     "boxNumber": "1/1",
-    "packagingType": "Inspiramaker 5cm",
+    "packagingType": "Inspiramaker 10cm",
     "ratio": "4 alunos",
     "year": "Infantil"
   },
@@ -100,7 +100,7 @@ export const products: Product[] = [
   {
     "id": "prod-9",
     "idioma": "pt",
-    "name": "5º Ano - Introdutório - Circuito Elétrico",
+    "name": "5º Ano - Introdutório - Circuitos Elétricos",
     "basesPorCaixa": 5,
     "weight": 0.32,
     "type": "Base",
@@ -199,7 +199,7 @@ export const products: Product[] = [
     "type": "Base",
     "introdutorio": true,
     "boxNumber": "1/1",
-    "packagingType": "Inspiramaker 5cm",
+    "packagingType": "Inspiramaker 10cm",
     "ratio": "4 alunos",
     "year": "Infantil"
   },
@@ -526,7 +526,7 @@ export const products: Product[] = [
     "weight": 0.5,
     "type": "Base",
     "boxNumber": "1/1",
-    "packagingType": "Inspiramaker 10cm",
+    "packagingType": "Inspiramaker 5cm",
     "ratio": "4 alunos",
     "year": "6º Ano"
   },
@@ -768,7 +768,7 @@ export const products: Product[] = [
     "weight": 0.5,
     "type": "Base",
     "boxNumber": "1/1",
-    "packagingType": "Inspiramaker 10cm",
+    "packagingType": "Inspiramaker 5cm",
     "ratio": "4 alunos",
     "year": "6º Ano"
   },
@@ -1235,15 +1235,17 @@ export const products: Product[] = [
     "year": "9º Ano"
   },
   {
-    "id": "prod-104",
-    "idioma": "pt",
-    "name": "6º Ano - Jornada do Herói",
-    "weight": 0.905,
-    "type": "Base",
-    "boxNumber": "1/1",
-    "packagingType": "Inspiramaker 10cm",
-    "ratio": "4 alunos",
-    "year": "6º Ano"
+    // Jornada do Herói é Maker Lab Class (casa, 18/12/2026): maleta como o Anime-se.
+    // Antes estava como Inspira 10 cm (0,905 kg, 4 alunos) e o Mendel saiu com 420 caixas.
+    "id": "prod-104", "idioma": "pt", "name": "6º Ano - Jornada do Herói",
+    "weight": 1, "type": "Base", "boxNumber": "1/2", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Estudante", "year": "6º Ano", "programa": "Maker Lab Class", "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-138", "idioma": "pt", "name": "6º Ano - Jornada do Herói",
+    "weight": 1, "type": "Base", "boxNumber": "1/1", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Mediador", "relacaoFixa": "1 x Mediador", "professorChamadoDe": "Mediador", "year": "6º Ano", "programa": "Maker Lab Class", "professorOnly": true,
+    "pesoAConfirmar": true
   },
   {
     "id": "prod-105",
@@ -1389,17 +1391,18 @@ export const products: Product[] = [
     "id": "prod-117",
     "idioma": "pt",
     "name": "9º Ano - Qual a sua ideia?",
-    "weight": 0.826,
+    // Maker Lab Class e Ensino Médio viajam em MALETA (17/12/2026): a embalagem é a
+    // própria coletiva, 10 por volume (cabem ~12; folga porque vai crescer), 1 por
+    // ESTUDANTE, 1 kg simbólico em todos (`pesoAConfirmar`). Relação `1 x Estudante`
+    // / `1 x Mediador` (relacaoFixa).
+    "weight": 1,
     "type": "Base",
-    "boxNumber": "1/1",
-    // PALPITE, não dado. 10 cm ocupa 2 unidades, o dobro de uma caixa de 5 cm:
-    // se a embalagem real for menor, o romaneio erra sobrando espaço; se eu
-    // tivesse chutado 5 cm e ela for maior, o volume não fecharia na doca.
-    "packagingType": "Inspiramaker 10cm",
-    "ratio": "4 alunos",
+    "boxNumber": "1/2",
+    "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Estudante",
     "year": "9º Ano",
     "programa": "Maker Lab Class",
-    "embalagemAConfirmar": true
+    "pesoAConfirmar": true
   },
   {
     // Projeto novo do planejamento final da linha 1 (Arqui, 1º ano). Confirmado
@@ -1431,5 +1434,147 @@ export const products: Product[] = [
     "year": "1º Ano",
     "embalagemAConfirmar": true,
     "pesoAConfirmar": true
+  },
+  // ── Maker Lab Class (6º ao 9º ano) ─────────────────────────────────────────
+  // Maleta (coletiva), 10 por volume, 1 kg simbólico. Dois produtos por projeto: o do ALUNO
+  // (1 por aluno) e o do MEDIADOR (o professor deste programa, 1 por escola e
+  // projeto, `professorOnly`). A relação "1x Mediador" é o que faz o papel dizer
+  // Mediador. O peso é a referência do 6º ano (Anime-se); nos demais é extensão
+  // dela e fica marcado. "Qual a sua ideia?" é do 9º ano (prod-117); quando a
+  // escola o pede no 8º, o pedido usa `anoCatalogo: "9º"`.
+  {
+    "id": "prod-120", "idioma": "pt", "name": "6º Ano - Anime-se",
+    "weight": 1, "type": "Base", "boxNumber": "1/2", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Estudante", "year": "6º Ano", "programa": "Maker Lab Class"
+  , "pesoAConfirmar": true },
+  {
+    "id": "prod-121", "idioma": "pt", "name": "6º Ano - Anime-se",
+    "weight": 1, "type": "Base", "boxNumber": "1/1", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Mediador", "relacaoFixa": "1 x Mediador", "professorChamadoDe": "Mediador", "year": "6º Ano", "programa": "Maker Lab Class", "professorOnly": true
+  , "pesoAConfirmar": true },
+  {
+    "id": "prod-122", "idioma": "pt", "name": "7º Ano - Cidade em Movimento",
+    "weight": 1, "type": "Base", "boxNumber": "1/2", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Estudante", "year": "7º Ano", "programa": "Maker Lab Class", "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-123", "idioma": "pt", "name": "7º Ano - Cidade em Movimento",
+    "weight": 1, "type": "Base", "boxNumber": "1/1", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Mediador", "relacaoFixa": "1 x Mediador", "professorChamadoDe": "Mediador", "year": "7º Ano", "programa": "Maker Lab Class", "professorOnly": true,
+    "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-124", "idioma": "pt", "name": "9º Ano - Avatar",
+    "weight": 1, "type": "Base", "boxNumber": "1/2", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Estudante", "year": "9º Ano", "programa": "Maker Lab Class", "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-125", "idioma": "pt", "name": "9º Ano - Avatar",
+    "weight": 1, "type": "Base", "boxNumber": "1/1", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Mediador", "relacaoFixa": "1 x Mediador", "professorChamadoDe": "Mediador", "year": "9º Ano", "programa": "Maker Lab Class", "professorOnly": true,
+    "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-126", "idioma": "pt", "name": "9º Ano - Qual a sua ideia?",
+    "weight": 1, "type": "Base", "boxNumber": "1/1", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Mediador", "relacaoFixa": "1 x Mediador", "professorChamadoDe": "Mediador", "year": "9º Ano", "programa": "Maker Lab Class", "professorOnly": true,
+    "pesoAConfirmar": true
+  },
+  // ── Ensino Médio (1º EM) ───────────────────────────────────────────────────
+  // Resgate Em Ação e Produsom: 1 por ALUNO (não 1 por 4) e 1 Mediador por escola e
+  // projeto, como o Maker Lab Class. Cadastrados em dezembro/2026 a pedido da casa
+  // (Atitude e Passos Firmes). Embalagem e peso são os do envelope do programa,
+  // — maleta de 10 por coletiva e 1 kg simbólico (17/12/2026); `pesoAConfirmar` mantém o aviso
+  // na tela e na auditoria até vir o peso real.
+  {
+    "id": "prod-128", "idioma": "pt", "name": "1º Ensino Médio - Resgate Em Ação",
+    "weight": 1, "type": "Base", "boxNumber": "1/2", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Estudante", "year": "1º Ensino Médio", "programa": "Maker Lab Class",
+    "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-129", "idioma": "pt", "name": "1º Ensino Médio - Resgate Em Ação",
+    "weight": 1, "type": "Base", "boxNumber": "1/1", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Mediador", "relacaoFixa": "1 x Mediador", "professorChamadoDe": "Mediador", "year": "1º Ensino Médio", "programa": "Maker Lab Class", "professorOnly": true,
+    "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-130", "idioma": "pt", "name": "1º Ensino Médio - Produsom",
+    "weight": 1, "type": "Base", "boxNumber": "1/2", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Estudante", "year": "1º Ensino Médio", "programa": "Maker Lab Class",
+    "pesoAConfirmar": true
+  },
+  {
+    "id": "prod-131", "idioma": "pt", "name": "1º Ensino Médio - Produsom",
+    "weight": 1, "type": "Base", "boxNumber": "1/1", "packagingType": "Maleta", "maletasPorColetiva": 10,
+    "ratio": "1 x Mediador", "relacaoFixa": "1 x Mediador", "professorChamadoDe": "Mediador", "year": "1º Ensino Médio", "programa": "Maker Lab Class", "professorOnly": true,
+    "pesoAConfirmar": true
+  },
+  // ── Maleta COMPLEMENTAR (Caixa 2/2) dos projetos Class/EM — 17/12/2026 ────────────
+  // 36 x 28 x 6 cm (medida do site + 1 cm), 0,874 kg. Em pé: 52 x 38 x 32 -> 8 por
+  // coletiva, 1 camada. Vai SOZINHA (`volumeIsolado`). 1 por grupo de até 6 estudantes;
+  // a QNT é o nº de GRUPOS que a escola informa. Teórico: testar com maleta real.
+  {
+    "id": "prod-132", "idioma": "pt", "name": "9º Ano - Qual a sua ideia? - Complementar",
+    "weight": 0.874, "type": "Complementar", "boxNumber": "2/2", "packagingType": "Maleta",
+    "maletasPorColetiva": 8, "volumeIsolado": true,
+    "ratio": "1 x 6 Estudantes", "year": "9º Ano", "programa": "Maker Lab Class"
+  },
+  {
+    "id": "prod-133", "idioma": "pt", "name": "6º Ano - Anime-se - Complementar",
+    "weight": 0.874, "type": "Complementar", "boxNumber": "2/2", "packagingType": "Maleta",
+    "maletasPorColetiva": 8, "volumeIsolado": true,
+    "ratio": "1 x 6 Estudantes", "year": "6º Ano", "programa": "Maker Lab Class"
+  },
+  {
+    "id": "prod-134", "idioma": "pt", "name": "7º Ano - Cidade em Movimento - Complementar",
+    "weight": 0.874, "type": "Complementar", "boxNumber": "2/2", "packagingType": "Maleta",
+    "maletasPorColetiva": 8, "volumeIsolado": true,
+    "ratio": "1 x 6 Estudantes", "year": "7º Ano", "programa": "Maker Lab Class"
+  },
+  {
+    "id": "prod-135", "idioma": "pt", "name": "9º Ano - Avatar - Complementar",
+    "weight": 0.874, "type": "Complementar", "boxNumber": "2/2", "packagingType": "Maleta",
+    "maletasPorColetiva": 8, "volumeIsolado": true,
+    "ratio": "1 x 6 Estudantes", "year": "9º Ano", "programa": "Maker Lab Class"
+  },
+  {
+    "id": "prod-136", "idioma": "pt", "name": "1º Ensino Médio - Resgate Em Ação - Complementar",
+    "weight": 0.874, "type": "Complementar", "boxNumber": "2/2", "packagingType": "Maleta",
+    "maletasPorColetiva": 8, "volumeIsolado": true,
+    "ratio": "1 x 6 Estudantes", "year": "1º Ensino Médio", "programa": "Maker Lab Class"
+  },
+  {
+    "id": "prod-137", "idioma": "pt", "name": "1º Ensino Médio - Produsom - Complementar",
+    "weight": 0.874, "type": "Complementar", "boxNumber": "2/2", "packagingType": "Maleta",
+    "maletasPorColetiva": 8, "volumeIsolado": true,
+    "ratio": "1 x 6 Estudantes", "year": "1º Ensino Médio", "programa": "Maker Lab Class"
+  },
+  {
+    "id": "prod-139", "idioma": "pt", "name": "6º Ano - Jornada do Herói - Complementar",
+    "weight": 0.874, "type": "Complementar", "boxNumber": "2/2", "packagingType": "Maleta",
+    "maletasPorColetiva": 8, "volumeIsolado": true,
+    "ratio": "1 x 6 Estudantes", "year": "6º Ano", "programa": "Maker Lab Class"
+  },
+  // ── Suporte de cola quente ─────────────────────────────────────────────────
+  // Onde a pistola de cola quente fica apoiada, um por MESA. Item SEPARADO do
+  // Cola quente introdutório — nunca tratar um como o outro. Cabem 4 numa caixa
+  // Inspira de 10 cm (confirmado pela casa em 15/12/2026) e as caixas viajam
+  // no material do professor.
+  // do Master, por ora. Peso: 0,154 kg por suporte = 0,616 kg a caixa de 4, o
+  // valor do romaneio do Master feito pela casa. Peso e caixa CONFIRMADOS pela
+  // casa em 18/12/2026 (4 por Inspira de 10 cm).
+  //
+  // Dez/2026 (pedido da casa): o suporte NÃO tem série. O papel imprime só
+  // "Suporte de Cola Quente" (`nomeNoRomaneio`), e `semSerie` tira o item da faixa
+  // do volume e da ordem por série: ele vai sempre na última linha da última
+  // coletiva do professor. O `name` e o `year` do cadastro ficam como estavam,
+  // porque é por eles que o pedido e a conferência casam. `sobraAbreCaixa`: a
+  // caixa leva no máximo 4 (5 suportes = 4 + 1, nunca uma caixa com 5).
+  {
+    "id": "prod-127", "idioma": "pt", "name": "2º Ano - Suporte de cola quente", "nomeNoRomaneio": "Suporte de Cola Quente",
+    "weight": 0.154, "type": "Base", "boxNumber": "1/1", "packagingType": "Inspiramaker 10cm",
+    "ratio": "1x Mesa", "relacaoFixa": "1x Mesa", "year": "2º Ano", "professorOnly": true,
+    "basesPorCaixa": 4, "sobraAbreCaixa": true, "semSerie": true
   }
 ];

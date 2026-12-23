@@ -114,3 +114,25 @@ no 19.
   arquivo pesa mais.
 - O webpack 5 do CRA não traz módulos do Node. O código da aba não importa nenhum, e o
   gerador recusa gerar a pasta se algum aparecer.
+
+## Pré-preenchimento: `pedidoInicial` (opcional)
+
+```tsx
+<RomaneioTab pedidoInicial={{ chave: 'envio-1', escola: 'Arqui', linha: '1', itens: [
+  { serie: '1º Ano', projeto: 'Rodopios', base: 30, comp: 0, prof: 2 },
+] }} />
+```
+
+- Mesmo formato de antes. `chave` nova = pedido aplicado de novo.
+- `base`, `comp` e `prof` vão direto para os campos da tela (kits).
+- O nome casa sem acento nem maiúscula, "1" vale "primeiro". **Sem casamento parcial**: a
+  versão anterior aceitava um nome contido no outro; agora o item aparece no aviso.
+- `introdutorio: true` procura primeiro o introdutório. Série diferente da do catálogo: vale a do pedido.
+
+## Fechar romaneio: `onFecharRomaneio` (opcional)
+
+`(dados: { manifest, rotulo: 'Aluno' | 'Professor', pdf: Blob, xlsx: Blob }) => void | Promise<void>`
+
+Mesmo formato de antes. O botão só aparece com o callback. Depois dele, a remessa sai da tela.
+Na linha 1 o padrão agora é **um romaneio** (rótulo `Aluno`, com o professor junto); saem dois
+só com "Separar professor e aluno" marcado.

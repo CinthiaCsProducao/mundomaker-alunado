@@ -15,7 +15,8 @@ import {
   ExternalPackageType
 } from '../types';
 import { products as catalogProducts } from '../data/products';
-import { parseSchoolYear, compareSchoolYears, formatYearHeader } from './schoolYears';
+import { parseSchoolYear, compareSchoolYears, formatYearHeader, avisoDeSerie, rotuloDaSerie } from './schoolYears';
+import { tipoCanonico, qntEmUnidades } from './formatoRomaneio';
 
 export const CAPACIDADE_PONTOS = 36;
 export const PONTOS_CAIXA_10CM = 5;
@@ -24,6 +25,12 @@ export const PONTOS_SACO = 5;
 export const MAX_CAIXAS_10CM = 6;
 export const MAX_CAIXAS_5CM = 12;
 export const PESO_MAXIMO_KG = 18.000;
+/** Teto da coletiva em unidades de 5 cm; com folga para a soma de maletas (1,2 cada). */
+export const TETO_UNIDADES = 12;
+const FOLGA_U = 1e-6;
+
+/** Maleta = a embalagem é a própria coletiva (`maletasPorColetiva` no catálogo). */
+export const maletasPorColetiva = (prod: any): number => Number(prod?.maletasPorColetiva) > 0 ? Number(prod.maletasPorColetiva) : 0;
 
 /**
  * Exceções pedidas por escola, no arquivo do pedido — nunca o padrão.
@@ -40,6 +47,13 @@ export const PESO_MAXIMO_KG = 18.000;
  */
 export interface OpcoesEmpacotamento {
   professorJuntoComAluno?: boolean;
+  /**
+   * Catálogo a usar no lugar do fixo. A tela deixa editar peso/embalagem e
+   * cadastrar produto novo; sem isto o motor ignorava a edição e dizia
+   * "PROJETO FORA DO CATÁLOGO" para o produto novo. Vale para a expansão e
+   * para a auditoria (o manifesto guarda em `catalogoUsado`).
+   */
+  catalogo?: typeof catalogProducts;
 }
 
 export class ShipmentCoverageError extends Error {
@@ -98,6 +112,17 @@ export function cleanProjectName(name: string): string {
   return clean;
 }
 
+/**
+ * O nome do projeto como o PAPEL o escreve, para textos ao operador (avisos da
+ * auditoria, conferência do CLI). Igual a `cleanProjectName`, exceto quando o
+ * catálogo fixa o nome impresso (`nomeNoRomaneio`): o suporte é "Suporte de
+ * Cola Quente" no romaneio e não pode aparecer de outro jeito no aviso.
+ * Não serve de CHAVE de conferência — para isso continua `cleanProjectName`.
+ */
+export function nomeDoProjetoParaOperador(prod: { name: string; nomeNoRomaneio?: string }): string {
+  return prod.nomeNoRomaneio || cleanProjectName(prod.name);
+}
+
 export function extractSequence(prod: any): string {
   if (prod?.boxNumber) {
     const m = String(prod.boxNumber).match(/(\d+\/\d+)/);
@@ -116,15 +141,23 @@ export function getItemHeightCm(prod: any): number {
   if (pkg === 'Inspiramaker 10cm') return 10;
   if (pkg === 'Inspiramaker 5cm') return 5;
   if (pkg === 'Saco') return 0;
+  // Envelope do Maker Lab Class (35 x 27 x 5 cm): tem 5 cm de altura mas a
+  // pegada de uma caixa de 10 cm (35 x 27 contra ~26 x 38 — meio piso da
+  // coletiva de 52 x 38). Deitado, ocupa uma camada inteira de 5 cm: cabem 6,
+  // as mesmas 6 vagas de uma caixa de 10 cm. Conta como 10 cm de propósito —
+  // em pé caberiam 10, mas envelope em pé amassa, então a conta é a deitada.
+  if (pkg === 'Envelope') return 10;
   return 10;
 }
 
 export function getProductPoints(prod: any): number {
   if (!prod) return 0;
+  if (maletasPorColetiva(prod)) return CAPACIDADE_PONTOS / maletasPorColetiva(prod);
   const pkg = prod.packagingType || '';
   if (pkg === 'Inspiramaker 10cm') return 5;
   if (pkg === 'Inspiramaker 5cm') return 3;
   if (pkg === 'Saco') return 5;
+  if (pkg === 'Envelope') return 5; // mesma vaga de uma caixa de 10 cm (ver getItemHeightCm)
 
   // Havia aqui um `if` por nome de projeto (Comunicamão / Lend a Hand) que
   // retornava 5 — exatamente o mesmo que o retorno abaixo. Código morto: nunca
@@ -182,6 +215,8 @@ export interface VolumeState {
   quantidade10cm: number;
   quantidade5cm: number;
   quantidadeSaco: number;
+  /** Unidades de 5 cm ocupadas só pelas maletas (cada uma 12 ÷ maletasPorColetiva). */
+  unidadesMaleta: number;
 }
 
 /**
@@ -202,6 +237,7 @@ export function getVolumeState(vol: Volume): VolumeState {
   let quantidade10cm = 0;
   let quantidade5cm = 0;
   let quantidadeSaco = 0;
+  let unidadesMaleta = 0;
 
   vol.items.forEach(it => {
     const q = it.quantity;
@@ -212,7 +248,9 @@ export function getVolumeState(vol: Volume): VolumeState {
     ocupacaoPontos += getProductPoints(prod) * q;
     pesoTotal += (it.totalWeight || Number((q * (prod?.weight || 0)).toFixed(3)));
 
-    if (isSaco) {
+    if (maletasPorColetiva(prod)) {
+      unidadesMaleta += q * (TETO_UNIDADES / maletasPorColetiva(prod));
+    } else if (isSaco) {
       quantidadeSaco += q;
     } else if (heightCm === 10) {
       quantidade10cm += q;
@@ -226,7 +264,8 @@ export function getVolumeState(vol: Volume): VolumeState {
     pesoTotal: Number(pesoTotal.toFixed(3)),
     quantidade10cm,
     quantidade5cm,
-    quantidadeSaco
+    quantidadeSaco,
+    unidadesMaleta
   };
 }
 
@@ -244,17 +283,19 @@ export function canAddItemToVolumeState(
   const novaOcupacao = volume.ocupacaoPontos + pts;
   const novoPeso = Number((volume.pesoTotal + w).toFixed(3));
 
-  const is10cm = heightCm === 10 && !isSaco;
-  const is5cm = heightCm === 5 && !isSaco;
+  const maleta = maletasPorColetiva(prod);
+  const is10cm = heightCm === 10 && !isSaco && !maleta;
+  const is5cm = heightCm === 5 && !isSaco && !maleta;
 
   const novasCaixas10cm = volume.quantidade10cm + (is10cm ? 1 : 0);
   const novasCaixas5cm = volume.quantidade5cm + (is5cm ? 1 : 0);
   const novosSacos = volume.quantidadeSaco + (isSaco ? 1 : 0);
 
-  const total5cmUnits = (novasCaixas10cm * 2) + novasCaixas5cm + (novosSacos * 2);
+  const total5cmUnits = (novasCaixas10cm * 2) + novasCaixas5cm + (novosSacos * 2)
+    + volume.unidadesMaleta + (maleta ? TETO_UNIDADES / maleta : 0);
 
-  if (total5cmUnits > 12) return false;
-  if (novaOcupacao > CAPACIDADE_PONTOS) return false;
+  if (total5cmUnits > TETO_UNIDADES + FOLGA_U) return false;
+  if (novaOcupacao > CAPACIDADE_PONTOS + FOLGA_U) return false;
   if (novoPeso > PESO_MAXIMO_KG) return false;
   if (novasCaixas10cm > MAX_CAIXAS_10CM) return false;
   if (novasCaixas5cm > MAX_CAIXAS_5CM) return false;
@@ -267,346 +308,627 @@ export function canAddItemToVolumeState(
   return true;
 }
 
-export function optimizeStudentVolumes(volumes: Volume[]): void {
-  // Duas passadas: primeiro só entre séries do mesmo ciclo, que é o arranjo
-  // preferido; depois, se ainda houver volume mal aproveitado, entre ciclos
-  // diferentes. Misturar séries é para ser evitado, não proibido — o que não
-  // pode é despachar volume vazio.
-  fundirVolumesDeAluno(volumes, false);
-  fundirVolumesDeAluno(volumes, true);
+// ═════════════════════════════════════════════════════════════════════════════
+//  EMPACOTAMENTO DAS COLETIVAS — desenho de dez/2026
+//
+//  Aluno em DUAS FASES, professor SEQUENCIAL, piso de 6 unidades nos dois.
+//  Substitui as passadas antigas (fusão de volume inteiro, dissolução, equilíbrio
+//  "6,6,6,1 -> 5,5,5,5", abrir espaço para o saco, juntar caixa única com o
+//  professor), que misturavam séries sem noção de distância e esvaziavam de
+//  propósito volumes puros que estavam cheios.
+//
+//  Tudo aqui trabalha com UNIDADES — uma caixa física cada — e decide só a
+//  composição dos grupos. Quem confere capacidade é `cabe()`, com os mesmos
+//  tetos de `canAddItemToVolumeState`: 12 unidades de 5 cm (10 cm = 2, 5 cm = 1,
+//  saco = 2), 18 kg, e o saco com pelo menos 3 rígidas no mesmo volume.
+// ═════════════════════════════════════════════════════════════════════════════
 
-  // Fusão inteira só resolve quando um volume cabe TODO dentro de outro. Esta
-  // passada quebra o volume em caixas e as espalha pelas folgas. Ver a nota da
-  // função.
-  dissolverVolumesDeAluno(volumes);
+/** Unidades de 5 cm que UMA caixa física ocupa na coletiva: 10 cm = 2, 5 cm = 1, saco = 2. */
+export function unidadesDaCaixa(prod: any): number {
+  if (!prod) return 0;
+  if (maletasPorColetiva(prod)) return TETO_UNIDADES / maletasPorColetiva(prod);
+  if (ehSacoComplementar(prod)) return 2;
+  const h = getItemHeightCm(prod);
+  return h === 10 ? 2 : h === 5 ? 1 : 0;
 }
 
 /**
- * Esvazia um volume distribuindo as caixas dele pelas folgas dos outros.
- *
- * `fundirVolumesDeAluno` move volume inteiro: só junta A e B se TUDO de B
- * couber em A. Isso deixa passar o caso mais comum de desperdício. Pedido real
- * que apareceu em teste — 5 caixas do 1º ano, 3 do 4º, 4 do 5º, todas de 10 cm,
- * teto de 6 por volume:
- *
- *   fusão inteira:  [5] [3] [4]  → 5+3=8, 5+4=9, 3+4=7, nenhuma cabe → 3 volumes
- *   dissolvendo:    [5+1] [4+2]                                      → 2 volumes
- *
- * As 12 caixas sempre couberam em 2 volumes; o que faltava era poder partir o
- * grupo do 4º ano entre os dois. Um volume a mais é frete a mais, e três
- * volumes de 4 e 6 caixas ainda viajam pior que dois cheios.
- *
- * Só desmancha o volume se TODAS as caixas dele acharem lugar: esvaziar pela
- * metade não elimina volume nenhum e ainda espalha o projeto. Cada caixa passa
- * por `canAddItemToVolumeState`, então peso, unidades, tetos de 10/5 cm e a
- * proteção do saco continuam valendo um a um.
+ * Item que não pertence a série nenhuma (campo `semSerie` do catálogo) — hoje o
+ * Suporte de cola quente. Não entra na faixa do volume nem na ordem por série,
+ * e no professor vai sempre na última linha da última coletiva.
  */
-function dissolverVolumesDeAluno(volumes: Volume[]): void {
-  let mudou = true;
-  while (mudou) {
-    mudou = false;
-
-    const coletivas = () => volumes.filter(
-      v => v.category === 'Aluno' && v.type === EXTERNAL_PACKAGES.COLLECTIVE.label
-    );
-
-    // Do mais fraco para o mais cheio: o volume com menos caixas é o mais
-    // barato de realocar e o que menos se perde ao desmanchar.
-    const candidatos = coletivas().sort((a, b) => {
-      const qa = a.items.reduce((s, i) => s + i.quantity, 0);
-      const qb = b.items.reduce((s, i) => s + i.quantity, 0);
-      return qa - qb;
-    });
-
-    for (const doador of candidatos) {
-      if (!volumes.includes(doador)) continue;
-
-      // Uma caixa por entrada, para poder partir um item de quantidade > 1
-      // entre volumes diferentes.
-      const unidades: PackedItem[] = [];
-      for (const it of doador.items) {
-        for (let k = 0; k < it.quantity; k++) {
-          unidades.push({ ...it, quantity: 1, totalWeight: pesoUnitario(it) });
-        }
-      }
-      if (unidades.length === 0) continue;
-
-      // Simula sobre estados locais: nada é movido antes de saber que TODAS as
-      // caixas acham lugar.
-      const receptores = coletivas().filter(v => v !== doador);
-      if (receptores.length === 0) continue;
-
-      const estados = new Map<Volume, VolumeState>(
-        receptores.map(v => [v, getVolumeState(v)])
-      );
-      const plano: Array<{ destino: Volume; item: PackedItem }> = [];
-
-      // Caixa mais pesada primeiro: a folga escassa é a de peso, e deixar a
-      // pesada para o fim é o que faz o plano falhar por pouco.
-      unidades.sort((a, b) => pesoUnitario(b) - pesoUnitario(a));
-
-      let cabeTudo = true;
-      for (const unidade of unidades) {
-        const alvo = receptores
-          .filter(v => canAddItemToVolumeState(
-            estados.get(v)!,
-            { weight: pesoUnitario(unidade), product: unidade.product }
-          ))
-          // Mesma série primeiro: mantém o bloco do romaneio coerente quando dá.
-          .sort((a, b) => {
-            const chave = unidade.targetYearKey;
-            const aMesma = chave && a.targetYearKeys?.includes(chave) ? 0 : 1;
-            const bMesma = chave && b.targetYearKeys?.includes(chave) ? 0 : 1;
-            if (aMesma !== bMesma) return aMesma - bMesma;
-            // Depois o mais cheio: fecha volume em vez de espalhar por todos.
-            return estados.get(b)!.ocupacaoPontos - estados.get(a)!.ocupacaoPontos;
-          })[0];
-
-        if (!alvo) { cabeTudo = false; break; }
-
-        const st = estados.get(alvo)!;
-        const peso = pesoUnitario(unidade);
-        const altura = getItemHeightCm(unidade.product);
-        const saco = ehSacoComplementar(unidade.product);
-        estados.set(alvo, {
-          ocupacaoPontos: st.ocupacaoPontos + getProductPoints(unidade.product),
-          pesoTotal: Number((st.pesoTotal + peso).toFixed(3)),
-          quantidade10cm: st.quantidade10cm + (!saco && altura === 10 ? 1 : 0),
-          quantidade5cm: st.quantidade5cm + (!saco && altura === 5 ? 1 : 0),
-          quantidadeSaco: st.quantidadeSaco + (saco ? 1 : 0)
-        });
-        plano.push({ destino: alvo, item: unidade });
-      }
-
-      if (!cabeTudo) continue;
-
-      for (const { destino, item } of plano) {
-        // ESPALHE o item, não o reconstrua campo a campo. Listar os campos à mão
-        // deixa cair calado o que for criado depois: foi assim que `bundleSize`
-        // sumiu ao mover uma caixa de 5 kits, e ela chegou do outro lado valendo
-        // 1 kit — peso e contagem errados, sem erro nenhum aparecer.
-        addItemToVolume(destino, { ...item, quantity: 1 });
-      }
-      for (const v of new Set(plano.map(p => p.destino))) {
-        const chaves = new Set([...(v.targetYearKeys || []), ...(doador.targetYearKeys || [])]);
-        v.targetYearKeys = Array.from(chaves);
-        v.totalWeight = Number(
-          v.items.reduce((s, i) => s + (i.totalWeight ?? 0), 0).toFixed(3)
-        );
-        v.year = buildYearHeading(v);
-      }
-
-      volumes.splice(volumes.indexOf(doador), 1);
-      mudou = true;
-      break;
-    }
-  }
+export function ehSemSerie(prod: { semSerie?: boolean } | null | undefined): boolean {
+  return !!prod?.semSerie;
 }
 
-function fundirVolumesDeAluno(volumes: Volume[], permitirCruzarCiclo: boolean): void {
-  let changed = true;
-  while (changed) {
-    changed = false;
-    const studentCollective = volumes.filter(
-      v => v.category === 'Aluno' && v.type === EXTERNAL_PACKAGES.COLLECTIVE.label
-    );
+const rankDaSerie = (k?: string): number => {
+  try { return parseSchoolYear(k || '').sortRank; } catch { return 999; }
+};
 
-    for (let i = 0; i < studentCollective.length; i++) {
-      const volA = studentCollective[i];
-      if (!volumes.includes(volA)) continue;
+/** 0 Introdutório, 1 Base, 2 Complementar — pelo campo do catálogo, nunca pelo nome. */
+const categoriaDaLinha = (prod: any): number =>
+  prod?.type === 'Complementar' ? 2 : prod?.introdutorio ? 0 : 1;
 
-      const itemsCountA = volA.items.reduce((sum, item) => sum + item.quantity, 0);
+const numeroDaSequencia = (prod: any): number => {
+  const n = parseInt(extractSequence(prod).split('/')[0] || '1', 10);
+  return Number.isFinite(n) ? n : 1;
+};
 
-      for (let j = i + 1; j < studentCollective.length; j++) {
-        const volB = studentCollective[j];
-        if (!volumes.includes(volB)) continue;
-
-        const itemsCountB = volB.items.reduce((sum, item) => sum + item.quantity, 0);
-
-        // NÃO barre a fusão só porque os dois volumes têm 3+ caixas: 3 caixas de
-        // um ano + 3 de outro cabem num volume só, e essa é justamente a fusão
-        // que mais economiza frete. Quem decide são os tetos, mais abaixo.
-        void itemsCountA; void itemsCountB;
-
-        // Extract cycles for both volumes
-        const cyclesA = new Set<string>();
-        volA.items.forEach(it => {
-          const yKey = it.targetYearKey || (it.product?.year ? parseSchoolYear(it.product.year).key : parseSchoolYear(volA.year).key);
-          if (yKey) {
-            try { cyclesA.add(parseSchoolYear(yKey).cycle); } catch {}
-          }
-        });
-
-        const cyclesB = new Set<string>();
-        volB.items.forEach(it => {
-          const yKey = it.targetYearKey || (it.product?.year ? parseSchoolYear(it.product.year).key : parseSchoolYear(volB.year).key);
-          if (yKey) {
-            try { cyclesB.add(parseSchoolYear(yKey).cycle); } catch {}
-          }
-        });
-
-        if (cyclesA.size === 0 || cyclesB.size === 0) continue;
-
-        const cyclesArrA = Array.from(cyclesA);
-        const cyclesArrB = Array.from(cyclesB);
-        const cycleMatch = cyclesArrA.every(cA => cyclesB.has(cA)) && cyclesArrB.every(cB => cyclesA.has(cB));
-        if (!cycleMatch && !permitirCruzarCiclo) continue;
-
-        // Check if all items in volB can fit into volA
-        const stA = getVolumeState(volA);
-        const stB = getVolumeState(volB);
-
-        const total10cm = stA.quantidade10cm + stB.quantidade10cm;
-        const total5cm = stA.quantidade5cm + stB.quantidade5cm;
-        const totalSacos = stA.quantidadeSaco + stB.quantidadeSaco;
-        const totalWeight = Number((volA.totalWeight + volB.totalWeight).toFixed(3));
-        const totalPoints = stA.ocupacaoPontos + stB.ocupacaoPontos;
-        const totalItemsCount = total10cm + total5cm + totalSacos;
-
-        const total5cmUnits = (total10cm * 2) + total5cm + (totalSacos * 2);
-
-        if (
-          total5cmUnits <= 12 &&
-          totalPoints <= CAPACIDADE_PONTOS &&
-          total10cm <= MAX_CAIXAS_10CM &&
-          total5cm <= MAX_CAIXAS_5CM &&
-          totalWeight <= PESO_MAXIMO_KG &&
-          (totalSacos === 0 || (total10cm + total5cm) >= 3)
-        ) {
-          // Merge volB items into volA — espalhando, para não perder campo nenhum.
-          for (const item of volB.items) {
-            addItemToVolume(volA, { ...item });
-          }
-          sortVolumeItems(volA.items);
-
-          const combinedKeys = Array.from(new Set([...(volA.targetYearKeys || []), ...(volB.targetYearKeys || [])]));
-          volA.targetYearKeys = combinedKeys;
-          volA.year = buildYearHeading(volA);
-
-          const bIdx = volumes.indexOf(volB);
-          if (bIdx >= 0) {
-            volumes.splice(bIdx, 1);
-          }
-
-          changed = true;
-          break;
-        }
-      }
-      if (changed) break;
-    }
-  }
-}
+const comparar = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * Abre espaço num volume já aberto para o saco caber com 3 rígidas em volta.
+ * A ordem de uma caixa, a mesma para empacotar e para escrever a linha:
+ * série crescente -> Introdutório, Base, Complementar -> projeto -> 1/3, 2/3, 3/3.
+ * Item sem série vai depois de tudo.
  *
- * Estratégia: pega o volume mais cheio do projeto e vai tirando caixas dele —
- * as mais leves primeiro, para mexer o mínimo no peso — até o saco caber. Cada
- * caixa retirada vai para outro volume do mesmo ano que tenha espaço, e só abre
- * volume novo se não houver nenhum.
- *
- * Para de tirar quando o volume doador chegaria a menos de 3 rígidas: nesse
- * ponto trocaríamos um problema pelo outro, e é melhor devolver `false` para o
- * chamador tratar o saco como sobra.
+ * Só depende do que a caixa É, nunca da ordem em que o pedido foi digitado: o
+ * CLI recebe na ordem do planejamento e o app na ordem alfabética da tela, e os
+ * dois têm de sair com a mesma numeração.
  */
-function abrirEspacoParaSaco(
-  volumes: Volume[],
-  projVols: Volume[],
-  saco: PhysicalItem,
-  yearKey: string,
-  yearLabel: string
-): boolean {
-  const coletiva = EXTERNAL_PACKAGES.COLLECTIVE.label;
-  const cabeSaco = (vol: Volume) => {
-    const st = getVolumeState(vol);
-    return st.quantidade10cm + st.quantidade5cm >= 3 &&
-      canAddItemToVolumeState(st, { weight: saco.unitWeightKg, product: saco.product });
+export function chaveDeOrdem(it: { product: any; targetYearKey?: string; bundleSize?: number; variante?: string }): string {
+  const p = it.product || {};
+  const semSerie = ehSemSerie(p);
+  const rank = semSerie ? 999 : rankDaSerie(it.targetYearKey || p.year);
+  return [
+    semSerie ? 1 : 0,
+    String(rank).padStart(3, '0'),
+    categoriaDaLinha(p),
+    cleanProjectName(p.name || '').toLowerCase(),
+    String(numeroDaSequencia(p)).padStart(3, '0'),
+    String(99 - (it.bundleSize || 1)).padStart(2, '0'),
+    it.variante || '',
+    p.id || ''
+  ].join('|');
+}
+
+interface Unidade {
+  item: PhysicalItem;
+  chave: string;
+  /** sortRank da série de destino; 999 para item sem série. */
+  rank: number;
+  u: number;
+  kg: number;
+  saco: boolean;
+  semSerie: boolean;
+}
+
+function paraUnidade(item: PhysicalItem): Unidade {
+  const semSerie = ehSemSerie(item.product);
+  return {
+    item,
+    chave: chaveDeOrdem(item),
+    rank: semSerie ? 999 : rankDaSerie(item.targetYearKey),
+    u: unidadesDaCaixa(item.product),
+    kg: item.unitWeightKg || 0,
+    saco: ehSacoComplementar(item.product),
+    semSerie
   };
+}
 
-  const candidatos = [...projVols].sort((a, b) => {
-    const sa = getVolumeState(a), sb = getVolumeState(b);
-    return (sb.quantidade10cm + sb.quantidade5cm) - (sa.quantidade10cm + sa.quantidade5cm);
-  });
+const somaU = (g: Unidade[]): number => g.reduce((s, x) => s + x.u, 0);
 
-  const contaRigidas = (v: Volume) => {
-    const s = getVolumeState(v);
-    return s.quantidade10cm + s.quantidade5cm;
-  };
+/** Séries do grupo, em ordem. O item sem série não conta. */
+const seriesDoGrupo = (g: Unidade[]): number[] =>
+  [...new Set(g.filter(x => !x.semSerie).map(x => x.rank))].sort((a, b) => a - b);
 
-  for (const doador of candidatos) {
-    if (!volumes.includes(doador)) continue;
-
-    let ultimoDestino: Volume | null = null;
-    let guarda = 12;
-
-    while (guarda-- > 0) {
-      if (contaRigidas(doador) <= 3) break;             // doador não pode ceder mais
-
-      // Para quando o saco já cabe E o volume que recebeu as caixas também tem
-      // 3. Mover só o mínimo resolvia o saco mas deixava uma coletiva com uma
-      // caixa solta batendo dentro — troca de um problema por outro.
-      const faltaEspaco = !cabeSaco(doador);
-      const destinoFraco = !!ultimoDestino && contaRigidas(ultimoDestino) < 3;
-      if (!faltaEspaco && !destinoFraco) break;
-
-      const item = [...doador.items]
-        .filter(i => i.product?.packagingType !== 'Saco')
-        .sort((a, b) => pesoUnitario(a) - pesoUnitario(b))[0];
-      if (!item) break;
-
-      const produto = item.product;
-      // Peso da UNIDADE que está sendo movida: uma caixa com 5 kits pesa 5×.
-      const peso = pesoUnitario(item);
-
-      if (item.quantity > 1) {
-        item.quantity -= 1;
-        item.totalWeight = Number((item.quantity * peso).toFixed(3));
-      } else {
-        doador.items.splice(doador.items.indexOf(item), 1);
-      }
-      doador.totalWeight = Number((doador.totalWeight - peso).toFixed(3));
-
-      const cabeAqui = (v: Volume) =>
-        canAddItemToVolumeState(getVolumeState(v), { weight: peso, product: produto });
-
-      let destino: Volume | null =
-        ultimoDestino && volumes.includes(ultimoDestino) && cabeAqui(ultimoDestino)
-          ? ultimoDestino
-          : volumes.find(v => v !== doador && v.category === 'Aluno' && v.type === coletiva &&
-              v.targetYearKeys?.includes(yearKey) && cabeAqui(v)) || null;
-
-      if (!destino) {
-        destino = {
-          volumeNumber: 0, type: coletiva, dimensions: EXTERNAL_PACKAGES.COLLECTIVE.dimensions,
-          items: [], totalWeight: 0, year: yearLabel, category: 'Aluno', targetYearKeys: [yearKey]
-        };
-        volumes.push(destino);
-        projVols.push(destino);
-      }
-
-      addItemToVolume(destino, { ...item, quantity: 1, destination: 'Aluno', targetYearKey: yearKey });
-      ultimoDestino = destino;
-    }
-
-    if (cabeSaco(doador)) {
-      addItemToVolume(doador, saco);
-      return true;
-    }
+/** O grupo cabe numa coletiva? Mesmos tetos de `canAddItemToVolumeState`. */
+function cabe(g: Unidade[]): boolean {
+  let u = 0, kg = 0, rigidas = 0, sacos = 0;
+  for (const x of g) {
+    u += x.u;
+    kg += x.kg;
+    if (x.saco) sacos++; else rigidas++;
   }
+  if (u > TETO_UNIDADES + FOLGA_U) return false;
+  if (Number(kg.toFixed(3)) > PESO_MAXIMO_KG) return false;
+  if (sacos > 0 && rigidas < 3) return false;
+  return true;
+}
 
+const porChave = (g: Unidade[]): Unidade[] => [...g].sort((a, b) => comparar(a.chave, b.chave));
+
+const menorCusto = (a: number[], b: number[]): boolean => {
+  for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] < b[k];
   return false;
+};
+
+/**
+ * Ordem de enchimento de uma série: a ordem das caixas, com o SACO logo depois da
+ * 3ª rígida. O saco só viaja com 3 rígidas em volta; deixado no fim da fila (ele
+ * é complementar), caía sempre no volume de sobra e muitas vezes sozinho. Isto
+ * decide só em que GRUPO ele entra — a linha continua depois da base no papel.
+ */
+function ordemDeEnchimento(us: Unidade[]): Unidade[] {
+  const ord = porChave(us);
+  const sacos = ord.filter(x => x.saco);
+  if (sacos.length === 0) return ord;
+  const rigidas = ord.filter(x => !x.saco);
+  const k = Math.min(3, rigidas.length);
+  return [...rigidas.slice(0, k), ...sacos, ...rigidas.slice(k)];
 }
 
-export function balancedSizes(totalItems: number, volumeCount: number): number[] {
-  if (volumeCount <= 0) return [];
-  const base = Math.floor(totalItems / volumeCount);
-  const remainder = totalItems % volumeCount;
-
-  return Array.from(
-    { length: volumeCount },
-    (_, index) => base + (index < remainder ? 1 : 0)
-  );
+/**
+ * FASE 1 do aluno: a série SOZINHA fecha os seus volumes puros cheios.
+ *
+ * Cheio é 12 unidades, ou SATURADO: ainda há caixa da série esperando e nenhuma
+ * cabe (o peso cortou antes do espaço — Cinema fecha com 4 caixas, 8 unidades, e
+ * essa folga não é defeito). O que não fecha é a SOBRA da série, que vai para a
+ * fase 2. Uma série que fecha exata não deixa sobra nenhuma.
+ *
+ * Cada volume enche na ordem das caixas e, antes de fechar, completa a vaga com
+ * a caixa mais leve da série que ainda couber: quando a 1/3 do Três Porquinhos
+ * trava o volume por peso, uma 3/3 ainda entra no sexto lugar.
+ */
+function fecharPurosDaSerie(us: Unidade[], trocar = true): { puros: Unidade[][]; sobra: Unidade[] } {
+  let pendentes = ordemDeEnchimento(us);
+  const puros: Unidade[][] = [];
+  while (pendentes.length > 0) {
+    const vol: Unidade[] = [];
+    const resto = [...pendentes];
+    while (resto.length > 0 && cabe([...vol, resto[0]])) vol.push(resto.shift()!);
+    for (;;) {
+      let k = -1;
+      for (let q = 0; q < resto.length; q++) {
+        if (cabe([...vol, resto[q]]) && (k < 0 || resto[q].kg < resto[k].kg)) k = q;
+      }
+      if (k < 0) break;
+      vol.push(resto.splice(k, 1)[0]);
+    }
+    /*
+      TROCA para fechar cheio. A vaga que sobra pode ser de 1 unidade quando só
+      há caixa de 10 cm esperando: no Albertino, o 1º ano fechava 7 Ateliês (5 cm)
+      + 2 Rodopios (10 cm) = 11 u e abria outro volume, quando 6 + 3 = 12 u
+      cabiam. Devolve uma caixa menor à fila e põe uma maior no lugar, enquanto
+      isso enche mais o volume sem furar teto nenhum (`cabe` confere peso e saco).
+    */
+    for (;;) {
+      const u = somaU(vol);
+      if (u >= TETO_UNIDADES - FOLGA_U || !trocar) break;
+      let troca: [number, number] | null = null;
+      let melhorU = u;
+      for (let a = vol.length - 1; a >= 0; a--) {
+        for (let b = 0; b < resto.length; b++) {
+          const nu = u - vol[a].u + resto[b].u;
+          if (nu <= melhorU) continue;
+          if (!cabe([...vol.slice(0, a), ...vol.slice(a + 1), resto[b]])) continue;
+          melhorU = nu;
+          troca = [a, b];
+        }
+      }
+      if (!troca) break;
+      const entra = resto.splice(troca[1], 1)[0];
+      const sai = vol.splice(troca[0], 1, entra)[0];
+      const reordenado = ordemDeEnchimento([...resto, sai]);
+      resto.splice(0, resto.length, ...reordenado);
+    }
+    if (vol.length === 0) {
+      // Caixa que não cabe sozinha numa coletiva: sai sozinha, e a auditoria fala.
+      puros.push([resto.shift()!]);
+      pendentes = resto;
+      continue;
+    }
+    if (somaU(vol) >= TETO_UNIDADES - FOLGA_U || resto.length > 0) {
+      puros.push(porChave(vol));
+      pendentes = resto;
+      continue;
+    }
+    return { puros, sobra: porChave(vol) };
+  }
+  return { puros, sobra: [] };
 }
+
+/**
+ * FASE 2 do aluno: partição ótima das SOBRAS em grupos CONTÍGUOS, na ordem das
+ * séries.
+ *
+ * Contíguo é o que garante as duas regras de mistura de uma vez: só se juntam
+ * séries vizinhas (3º + 4º, 8º + 9º), e uma série só é pulada quando não deixou
+ * sobra — fechou exata na fase 1 ou não está no pedido (5º + 7º com o 6º cheio).
+ * O volume misto, por construção, fica na transição entre as duas séries.
+ *
+ * Programação dinâmica sobre o fluxo, O(n·12). Objetivo, nesta ordem: nenhuma
+ * coletiva acima do teto; menos volumes; menos coletivas abaixo de 6 unidades;
+ * menos mistos; menos séries por volume.
+ */
+function particionarSobras(fluxo: Unidade[]): Unidade[][] {
+  const n = fluxo.length;
+  if (n === 0) return [];
+  const melhor: Array<{ custo: number[]; de: number } | null> = Array(n + 1).fill(null);
+  melhor[0] = { custo: [0, 0, 0, 0, 0], de: -1 };
+  for (let i = 1; i <= n; i++) {
+    let u = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      u += fluxo[j].u;
+      if (u > TETO_UNIDADES + FOLGA_U && i - j > 1) break;
+      if (!melhor[j]) continue;
+      const seg = fluxo.slice(j, i);
+      const ok = cabe(seg);
+      if (!ok && i - j > 1) continue;     // só caixa SOZINHA pode furar o teto
+      const nSeries = seriesDoGrupo(seg).length;
+      const c = melhor[j]!.custo.slice();
+      c[0] += ok ? 0 : 1;
+      c[1] += 1;
+      c[2] += somaU(seg) < 6 ? 1 : 0;
+      c[3] += nSeries > 1 ? 1 : 0;
+      c[4] += nSeries;
+      if (!melhor[i] || menorCusto(c, melhor[i]!.custo)) melhor[i] = { custo: c, de: j };
+    }
+  }
+  const grupos: Unidade[][] = [];
+  for (let i = n; i > 0; i = melhor[i]!.de) grupos.unshift(fluxo.slice(melhor[i]!.de, i));
+  return grupos;
+}
+
+/**
+ * Elimina volume espalhando as caixas dele pelas folgas dos outros — mas só
+ * onde o volume que recebe continua com no máximo DUAS séries vizinhas.
+ *
+ * É o que mantém o frete: o Cinemakers fecha por peso com 8 das 12 unidades, e
+ * uma caixa leve da série vizinha entra em cada um desses volumes em vez de
+ * abrir outro. A antiga dissolução fazia o mesmo sem trava nenhuma, e um único
+ * volume do 8º virava quatro mistos 7º + 8º, mais 5º + 9º, 1º + 8º...
+ *
+ * Só desmancha se TODAS as caixas acharem lugar: esvaziar pela metade não
+ * elimina volume e ainda espalha o projeto.
+ */
+function economizarVolumes(vols: Unidade[][], vizinhas: (a: number, b: number) => boolean): Unidade[][] {
+  const janelaOk = (g: Unidade[]): boolean => {
+    const rs = seriesDoGrupo(g);
+    if (rs.length <= 1) return true;
+    return rs.length === 2 && vizinhas(rs[0], rs[1]);
+  };
+  for (let mudou = true; mudou;) {
+    mudou = false;
+    const candidatos = vols.map((_, i) => i).sort((a, b) => somaU(vols[a]) - somaU(vols[b]) || a - b);
+    for (const d of candidatos) {
+      const alvos = vols.map(v => [...v]);
+      const doador = alvos[d];
+      alvos[d] = [];
+      let ok = true;
+      // Caixa mais pesada primeiro: a folga escassa costuma ser a de peso.
+      for (const x of [...doador].sort((a, b) => b.kg - a.kg || comparar(a.chave, b.chave))) {
+        let melhorAlvo = -1, melhorMesma = 2, melhorU = -1;
+        for (let t = 0; t < alvos.length; t++) {
+          if (t === d) continue;
+          const novo = [...alvos[t], x];
+          if (!cabe(novo) || !janelaOk(novo)) continue;
+          // Mesma série primeiro; depois o mais cheio (fecha volume em vez de espalhar).
+          const mesma = alvos[t].some(y => y.rank === x.rank) ? 0 : 1;
+          const ut = somaU(alvos[t]);
+          if (melhorAlvo < 0 || mesma < melhorMesma || (mesma === melhorMesma && ut > melhorU)) {
+            melhorAlvo = t; melhorMesma = mesma; melhorU = ut;
+          }
+        }
+        if (melhorAlvo < 0) { ok = false; break; }
+        alvos[melhorAlvo].push(x);
+      }
+      if (ok) {
+        vols = alvos.filter((_, i) => i !== d).map(porChave);
+        mudou = true;
+        break;
+      }
+    }
+  }
+  return vols;
+}
+
+/** O grupo só tem item sem série (o suporte) — ele não pode ter coletiva própria. */
+const soSemSerie = (g: Unidade[]): boolean => g.length > 0 && g.every(x => x.semSerie);
+
+/**
+ * Regras de um grupo válido depois do piso: cabe; tem pelo menos `piso`
+ * unidades; e, se a carga tem outros itens, não é só de suporte.
+ */
+type RegraDoPiso = { piso: number; exigeCompanhia: boolean };
+const grupoValido = (g: Unidade[], r: RegraDoPiso): boolean =>
+  cabe(g) && somaU(g) >= r.piso && !(r.exigeCompanhia && soSemSerie(g));
+
+/**
+ * Reparte um trecho contíguo em EXATAMENTE `m` grupos válidos. Preferência:
+ * menos mistos, menos séries por volume e, no empate, os primeiros grupos mais
+ * cheios (move o mínimo para a cauda). Devolve null se não houver jeito.
+ */
+function repartir(fluxo: Unidade[], m: number, regra: RegraDoPiso): Unidade[][] | null {
+  type Sol = { custo: number[]; cortes: number[]; tamanhos: number[] };
+  const memo = new Map<number, Sol | null>();
+  const n = fluxo.length;
+  const resolver = (pos: number, partes: number): Sol | null => {
+    if (partes === 0) return pos === n ? { custo: [0, 0], cortes: [], tamanhos: [] } : null;
+    const k = pos * 1000 + partes;
+    if (memo.has(k)) return memo.get(k)!;
+    let best: Sol | null = null;
+    let u = 0;
+    for (let fim = pos + 1; fim <= n - (partes - 1); fim++) {
+      u += fluxo[fim - 1].u;
+      if (u > TETO_UNIDADES + FOLGA_U) break;
+      const seg = fluxo.slice(pos, fim);
+      if (!grupoValido(seg, regra)) continue;
+      const resto = resolver(fim, partes - 1);
+      if (!resto) continue;
+      const ns = seriesDoGrupo(seg).length;
+      const cand: Sol = {
+        custo: [resto.custo[0] + (ns > 1 ? 1 : 0), resto.custo[1] + ns],
+        cortes: [u, ...resto.cortes],
+        tamanhos: [fim - pos, ...resto.tamanhos]
+      };
+      if (!best || menorCusto(cand.custo, best.custo)
+        || (cand.custo.every((c, i) => c === best!.custo[i]) && menorCusto(cand.cortes.map(x => -x), best.cortes.map(x => -x)))) {
+        best = cand;
+      }
+    }
+    memo.set(k, best);
+    return best;
+  };
+  const sol = resolver(0, m);
+  if (!sol) return null;
+  const grupos: Unidade[][] = [];
+  let pos = 0;
+  for (const tam of sol.tamanhos) { grupos.push(fluxo.slice(pos, pos + tam)); pos += tam; }
+  return grupos;
+}
+
+/**
+ * PISO: toda coletiva com 6 a 12 unidades. Coletiva vazia demais amassa.
+ *
+ * Para cada coletiva abaixo de 6 (ou só com o suporte), na ordem do documento:
+ *   1. funde com a anterior ou a seguinte, se couber (elimina um volume);
+ *   2. senão reparte com as vizinhas, em trechos CONTÍGUOS — a ordem das séries
+ *      e das caixas não muda, só onde cada volume começa. Tenta 2 volumes, depois
+ *      3, e assim por diante: 9 caixas de Cinema (4 por volume, teto de peso)
+ *      saem 3 + 3 + 3, que puxar só do penúltimo (4 + 3 + 2) não resolve.
+ *
+ * Exceção única: o destino inteiro tem menos de 6 unidades (professor da ESC
+ * Olaria II, 5) — aí não existe arranjo que cumpra, e ele sai numa coletiva só.
+ */
+function aplicarPiso(vols: Unidade[][]): Unidade[][] {
+  const total = vols.reduce((s, g) => s + somaU(g), 0);
+  const regra: RegraDoPiso = {
+    piso: total >= 6 ? 6 : 0,
+    exigeCompanhia: vols.some(g => g.some(x => !x.semSerie))
+  };
+  vols = vols.map(g => [...g]);
+  const semSaida = new Set<Unidade[]>();
+  for (let guarda = 0; guarda < 500; guarda++) {
+    const i = vols.findIndex(g => cabe(g) && !grupoValido(g, regra) && !semSaida.has(g));
+    if (i < 0) break;
+    if (i > 0 && cabe([...vols[i - 1], ...vols[i]])) {
+      vols.splice(i - 1, 2, [...vols[i - 1], ...vols[i]]);
+      continue;
+    }
+    if (i < vols.length - 1 && cabe([...vols[i], ...vols[i + 1]])) {
+      vols.splice(i, 2, [...vols[i], ...vols[i + 1]]);
+      continue;
+    }
+    let resolvido = false;
+    for (let m = 2; m <= vols.length && !resolvido; m++) {
+      for (let ini = i - m + 1; ini <= i && !resolvido; ini++) {
+        if (ini < 0 || ini + m > vols.length) continue;
+        const trecho = vols.slice(ini, ini + m);
+        if (trecho.some(g => !cabe(g))) continue;
+        const novos = repartir(trecho.flat(), m, regra);
+        if (novos) { vols.splice(ini, m, ...novos); resolvido = true; }
+      }
+    }
+    if (!resolvido) semSaida.add(vols[i]);
+  }
+  return vols;
+}
+
+/**
+ * Três volumes seguidos que cabem em DOIS, reorganizando as caixas entre eles.
+ *
+ * Último recurso do aluno, depois da economia por vizinhança. A economia só
+ * move caixa para uma folga que já existe; às vezes a folga só aparece trocando
+ * caixas de lugar. Caso guardado em teste: 5 Rodopios (1º), 3 Locomotiva (4º) e
+ * 4 Cinema (5º), 24 unidades. Em ordem não fecha em 2 — o Cinema com as duas
+ * Locomotivas que sobram passa de 18 kg —, mas dividindo o peso, sim:
+ * [4 Rodopios + 1 Locomotiva + 1 Cinema] e [1 Rodopios + 2 Locomotivas + 3 Cinema].
+ *
+ * Só séries em sequência no volume (`podeJuntar`): nunca pula uma série que
+ * deixou sobra, e no máximo três. Cada volume é conferido inteiro por `cabe` e
+ * pelo piso de 6 unidades.
+ */
+function reempacotarTrios(vols: Unidade[][], podeJuntar: (series: number[]) => boolean): Unidade[][] {
+  for (let mudou = true; mudou;) {
+    mudou = false;
+    for (let i = 0; i + 3 <= vols.length; i++) {
+      const todas = vols.slice(i, i + 3).flat();
+      const kg = todas.reduce((s, x) => s + x.kg, 0);
+      if (somaU(todas) > 24 || kg > 2 * PESO_MAXIMO_KG) continue;
+      const dois = dividirEmDois(todas, podeJuntar);
+      if (dois) {
+        vols.splice(i, 3, ...dois);
+        mudou = true;
+        break;
+      }
+    }
+  }
+  return vols;
+}
+
+/** Busca exata (por tipo de caixa) de uma divisão em dois volumes válidos. */
+function dividirEmDois(unidades: Unidade[], podeJuntar: (series: number[]) => boolean): Unidade[][] | null {
+  const tipos = new Map<string, Unidade[]>();
+  for (const x of porChave(unidades)) {
+    if (!tipos.has(x.chave)) tipos.set(x.chave, []);
+    tipos.get(x.chave)!.push(x);
+  }
+  const lista = [...tipos.values()];
+  const valido = (g: Unidade[]) =>
+    g.length > 0 && cabe(g) && somaU(g) >= 6 && podeJuntar(seriesDoGrupo(g));
+
+  let melhor: { a: Unidade[]; b: Unidade[]; custo: number[] } | null = null;
+  let passos = 0;
+  const escolha: number[] = [];
+  const buscar = (t: number, uA: number, kgA: number, uB: number, kgB: number): void => {
+    if (++passos > 200000) return;
+    if (uA > TETO_UNIDADES + FOLGA_U || uB > TETO_UNIDADES + FOLGA_U || kgA > PESO_MAXIMO_KG + 1e-9 || kgB > PESO_MAXIMO_KG + 1e-9) return;
+    if (t === lista.length) {
+      const a: Unidade[] = [], b: Unidade[] = [];
+      lista.forEach((grupo, k) => { a.push(...grupo.slice(0, escolha[k])); b.push(...grupo.slice(escolha[k])); });
+      if (!valido(a) || !valido(b)) return;
+      const sa = seriesDoGrupo(a).length, sb = seriesDoGrupo(b).length;
+      const custo = [(sa > 1 ? 1 : 0) + (sb > 1 ? 1 : 0), sa + sb, -somaU(a)];
+      if (!melhor || menorCusto(custo, melhor.custo)) melhor = { a, b, custo };
+      return;
+    }
+    const grupo = lista[t];
+    for (let c = grupo.length; c >= 0; c--) {
+      escolha[t] = c;
+      const u1 = grupo[0].u, k1 = grupo[0].kg;
+      buscar(t + 1, uA + c * u1, kgA + c * k1, uB + (grupo.length - c) * u1, kgB + (grupo.length - c) * k1);
+    }
+  };
+  buscar(0, 0, 0, 0, 0);
+  if (!melhor) return null;
+  const m = melhor as { a: Unidade[]; b: Unidade[] };
+  return [porChave(m.a), porChave(m.b)];
+}
+
+/** Ordem dos volumes de aluno: menor série, puro antes de misto, faixa, caixa. */
+function compararGruposDeAluno(a: Unidade[], b: Unidade[]): number {
+  const sa = seriesDoGrupo(a), sb = seriesDoGrupo(b);
+  const ma = sa.length ? sa[0] : 999, mb = sb.length ? sb[0] : 999;
+  if (ma !== mb) return ma - mb;
+  if (sa.length !== sb.length) return sa.length - sb.length;
+  for (let k = 0; k < sa.length; k++) if (sa[k] !== sb[k]) return sa[k] - sb[k];
+  const c = comparar(porChave(a)[0]?.chave || '', porChave(b)[0]?.chave || '');
+  if (c !== 0) return c;
+  return somaU(b) - somaU(a);
+}
+
+/**
+ * As coletivas do ALUNO: fase 1 (puros cheios, série a série, EI -> EM), fase 2
+ * (sobras contíguas), economia com trava de vizinhança, trios que cabem em dois
+ * e, por último, o piso.
+ */
+function empacotarColetivasDeAluno(itens: PhysicalItem[]): Unidade[][] {
+  /*
+    A TROCA da fase 1 (ver `fecharPurosDaSerie`) fecha o puro cheio, mas é
+    míope: no Agostiniano Mendel ela gasta na EI as Ilhas Mágicas que, sobrando,
+    completavam as coletivas do Três Porquinhos travadas pelo peso — e a carga
+    ganhava 1 volume. Volume a mais é frete a mais, então as duas montagens são
+    feitas e vence a de MENOS volumes; empatando, a da troca (puros cheios).
+  */
+  const comTroca = empacotarColetivasDeAlunoCom(itens, true);
+  const semTroca = empacotarColetivasDeAlunoCom(itens, false);
+  return semTroca.length < comTroca.length ? semTroca : comTroca;
+}
+
+function empacotarColetivasDeAlunoCom(itens: PhysicalItem[], trocar: boolean): Unidade[][] {
+  const unidades = itens.map(paraUnidade);
+  const porSerie = new Map<number, Unidade[]>();
+  for (const x of unidades) {
+    if (!porSerie.has(x.rank)) porSerie.set(x.rank, []);
+    porSerie.get(x.rank)!.push(x);
+  }
+  const series = [...porSerie.keys()].sort((a, b) => a - b);
+
+  const puros: Unidade[][] = [];
+  const fluxo: Unidade[] = [];
+  const comSobra = new Set<number>();
+  for (const s of series) {
+    const { puros: p, sobra } = fecharPurosDaSerie(porSerie.get(s)!, trocar);
+    puros.push(...p);
+    if (sobra.length) { comSobra.add(s); fluxo.push(...sobra); }
+  }
+
+  // Vizinhas = nenhuma série do pedido ENTRE as duas deixou sobra.
+  const vizinhas = (a: number, b: number): boolean =>
+    !series.some(s => s > a && s < b && comSobra.has(s));
+
+  // Até 3 séries em sequência, sem pular série que deixou sobra.
+  const emSequencia = (rs: number[]): boolean =>
+    rs.length <= 3 && rs.every((r, k) => k === 0 || vizinhas(rs[k - 1], r));
+
+  let vols = [...puros, ...particionarSobras(fluxo)];
+  vols = economizarVolumes(vols, vizinhas);
+  vols = vols.map(porChave).sort(compararGruposDeAluno);
+  vols = reempacotarTrios(vols, emSequencia);
+  vols = vols.map(porChave).sort(compararGruposDeAluno);
+  return aplicarPiso(vols);
+}
+
+/**
+ * As coletivas do PROFESSOR: um fluxo só, em série estritamente crescente
+ * (Introdutório -> Base -> Complementar dentro da série), abrindo coletiva nova
+ * só quando a próxima caixa estoura 12 unidades ou 18 kg. O item sem série
+ * (suporte) entra no FIM do fluxo, e por isso cai na última linha da última
+ * coletiva. Depois, o piso — que só mexe entre coletivas vizinhas e nunca
+ * reordena o fluxo.
+ */
+function empacotarColetivasDeProfessor(itens: PhysicalItem[]): Unidade[][] {
+  const fluxo = porChave(itens.map(paraUnidade));   // semSerie já sai por último pela chave
+  const encher = (seq: Unidade[]): Unidade[][] => {
+    const vols: Unidade[][] = [];
+    let atual: Unidade[] = [];
+    for (const x of seq) {
+      if (atual.length > 0 && !cabe([...atual, x])) { vols.push(atual); atual = []; }
+      atual.push(x);
+    }
+    if (atual.length) vols.push(atual);
+    return vols;
+  };
+
+  /*
+    Encher em ordem estrita às vezes desperdiça volume por causa da caixa de 5 cm
+    (1 unidade) que deixa a conta ímpar. Arqui, professor: 48 unidades em ordem
+    davam 11 + 11 + 12 + 14 -> 5 coletivas; levando o Cola quente (2º, Intro)
+    para depois do Casarão (2º, Base) fecha 12 + 12 + 12 + 12 -> 4. Por isso,
+    DENTRO de cada série, testa-se a ordem dos tipos de caixa (a série continua
+    crescente de volume a volume; o suporte, sem série, segue no fim). Ganha a
+    montagem com menos coletivas; empatando, a ordem canônica. Nas linhas de cada
+    volume a ordem volta a ser a canônica (`volumeDeColetiva` reordena).
+  */
+  const blocos: Unidade[][][] = [];   // série -> tipos de caixa (cada tipo, suas unidades)
+  for (const x of fluxo) {
+    const serie = blocos[blocos.length - 1];
+    const tipo = serie?.[serie.length - 1];
+    if (serie && serie[0][0].rank === x.rank && !x.semSerie && !serie[0][0].semSerie) {
+      if (tipo[0].chave === x.chave) tipo.push(x); else serie.push([x]);
+    } else if (serie && x.semSerie && serie[0][0].semSerie) {
+      if (tipo[0].chave === x.chave) tipo.push(x); else serie.push([x]);
+    } else blocos.push([[x]]);
+  }
+  const permutacoes = <T,>(a: T[]): T[][] => a.length <= 1 ? [a]
+    : a.flatMap((v, i) => permutacoes([...a.slice(0, i), ...a.slice(i + 1)]).map(r => [v, ...r]));
+  const ordem = blocos.map(s => s.map((_, i) => i));
+  const sequencia = () => blocos.flatMap((s, k) => ordem[k].flatMap(i => s[i]));
+  let melhor = encher(sequencia());
+  for (let mudou = true, voltas = 0; mudou && voltas < 5; voltas++) {
+    mudou = false;
+    blocos.forEach((s, k) => {
+      if (s.length < 2 || s.length > 5 || s[0][0].semSerie) return;
+      const atual = ordem[k];
+      for (const p of permutacoes(s.map((_, i) => i))) {
+        ordem[k] = p;
+        const tentativa = encher(sequencia());
+        if (tentativa.length < melhor.length) { melhor = tentativa; mudou = true; return; }
+      }
+      ordem[k] = atual;
+    });
+  }
+  return aplicarPiso(melhor);
+}
+
+function volumeDeColetiva(grupo: Unidade[], categoria: 'Aluno' | 'Professor'): Volume {
+  const vol: Volume = {
+    volumeNumber: 0,
+    type: EXTERNAL_PACKAGES.COLLECTIVE.label,
+    dimensions: EXTERNAL_PACKAGES.COLLECTIVE.dimensions,
+    items: [],
+    totalWeight: 0,
+    year: '',
+    category: categoria,
+    targetYearKeys: []
+  };
+  for (const x of porChave(grupo)) addItemToVolume(vol, x.item);
+  const comSerie = grupo.filter(x => !x.semSerie);
+  vol.targetYearKeys = [...new Set((comSerie.length ? comSerie : grupo).map(x => x.item.targetYearKey))];
+  vol.year = buildYearHeading(vol);
+  return vol;
+}
+
 
 /**
  * Expand ProjectAssignments into individual physical items.
@@ -647,7 +969,7 @@ const repeticoesPorKit = (prod: { packagingType?: string }): number =>
  * base a mais é EXCEDENTE na auditoria, não cortesia.
  */
 export function caixasDoKit(
-  prod: { basesPorCaixa?: number } | undefined,
+  prod: { basesPorCaixa?: number; sobraAbreCaixa?: boolean } | undefined,
   quantidade: number
 ): number[] | null {
   const cap = prod?.basesPorCaixa;
@@ -658,8 +980,92 @@ export function caixasDoKit(
   const cheias = Math.floor(quantidade / cap);
   const resto = quantidade % cap;
   if (resto === 0) return Array(cheias).fill(cap);
-  if (resto === 1) return [...Array(cheias - 1).fill(cap), cap + 1];
+  // `sobraAbreCaixa` (catálogo): a caixa não comporta cap + 1 — o suporte de
+  // cola quente vai no máximo 4 por caixa, então 5 suportes são [4, 1].
+  if (resto === 1 && !prod?.sobraAbreCaixa) return [...Array(cheias - 1).fill(cap), cap + 1];
   return [...Array(cheias).fill(cap), resto];
+}
+
+/**
+ * Os produtos do catálogo que um nome de projeto do pedido designa.
+ *
+ * Casa pelo nome limpo; se a grafia exata não existir, sem diferenciar
+ * maiúsculas ("Suporte de cola quente" no pedido, "Suporte de Cola Quente" na
+ * casa). Nada além disso: "A Ilha Mágica" NÃO vira "Ilha Mágica" — adivinhar
+ * projeto é pior que reprovar.
+ */
+export function produtosDoProjeto(
+  projectId: string,
+  allProducts: typeof catalogProducts = catalogProducts
+): typeof catalogProducts {
+  const pedidoLimpo = cleanProjectName(projectId);
+  let achados = allProducts.filter(p => cleanProjectName(p.name) === pedidoLimpo);
+  if (achados.length === 0) {
+    const minusculo = pedidoLimpo.toLowerCase();
+    achados = allProducts.filter(p => cleanProjectName(p.name).toLowerCase() === minusculo);
+  }
+  return achados;
+}
+
+/**
+ * O que o pedido pede e o catálogo não tem como atender — e por isso a
+ * expansão deixaria cair EM SILÊNCIO.
+ *
+ * A conferência da auditoria compara o romaneio com os itens ESPERADOS, e os
+ * esperados saem da mesma expansão: projeto que não casa com o catálogo não
+ * gera esperado nenhum, então não falta nada e a carga sai APROVADA com o
+ * projeto inteiro a menos. Foi o que aconteceu com "A Ilha Mágica" (o catálogo
+ * diz "Ilha Mágica") e "All Aboard" ("All aboard!"): 80,9 kg e 21,7 kg sumindo
+ * sem erro nenhum. Por isso a conferência também olha o PEDIDO, não só os
+ * esperados.
+ */
+export function pedidosSemCatalogo(
+  assignments: ProjectAssignment[],
+  allProducts: typeof catalogProducts = catalogProducts
+): { erros: string[]; avisos: string[] } {
+  const erros: string[] = [];
+  const avisos: string[] = [];
+  for (const a of assignments) {
+    const pedidos = [
+      ['Base', a.baseQuantity], ['Complementar', a.complementQuantity], ['Professor', a.teacherQuantity]
+    ] as const;
+    if (!pedidos.some(([, q]) => (q || 0) > 0)) continue;
+    const prods = produtosDoProjeto(a.projectId, allProducts);
+    if (prods.length === 0) {
+      erros.push(
+        `PROJETO FORA DO CATÁLOGO: "${a.projectId}" (${a.targetYearKey}) foi pedido e não existe no ` +
+        `catálogo — nada dele foi expedido. Corrija o nome do projeto no pedido.`
+      );
+      continue;
+    }
+    // Maleta complementar (Class/EM): 1 por grupo, sempre necessária. Base pedida
+    // com complementar 0 sai "Caixa 1/2" sem a 2/2 — pergunte à escola os grupos.
+    if ((a.baseQuantity || 0) > 0 && !(a.complementQuantity > 0) && prods.some(p => p.volumeIsolado && !p.professorOnly)) {
+      avisos.push(
+        `COMPLEMENTAR NÃO PEDIDA: "${cleanProjectName(prods[0].name)}" (${rotuloDaSerie(a.targetYearKey)}) tem maleta complementar ` +
+        `(Caixa 2/2, 1 por grupo de 6) e o pedido veio com 0 — o romaneio sai só com a Caixa 1/2. Confirme os grupos com a escola.`
+      );
+    }
+    for (const [tipo, q] of pedidos) {
+      if (!q || q <= 0) continue;
+      const temProduto = tipo === 'Base'
+        ? prods.some(p => p.type === 'Base' && !p.professorOnly)
+        : tipo === 'Complementar'
+          ? prods.some(p => p.type === 'Complementar' && !p.professorOnly)
+          : prods.some(p => p.professorOnly === true || p.ratio === '1x Professor' || (p.type === 'Base' && !p.professorOnly));
+      // O projeto existe e foi expedido; só a parte pedida não existe no
+      // catálogo (complementar do Teatro Robótico, do Bichinhos de jardim). É
+      // AVISO, não reprovação: a carga está completa, o pedido é que pede algo
+      // que não há — pergunta para a escola, não erro de empacotamento.
+      if (!temProduto) {
+        avisos.push(
+          `SEM PRODUTO NO CATÁLOGO: "${cleanProjectName(prods[0].name)}" (${a.targetYearKey}) pede ${q} ` +
+          `${tipo === 'Professor' ? 'de professor' : tipo.toLowerCase()} e o catálogo não tem esse item — nada foi expedido.`
+        );
+      }
+    }
+  }
+  return { erros, avisos };
 }
 
 export function expandAssignmentsToPhysicalItems(
@@ -673,8 +1079,15 @@ export function expandAssignmentsToPhysicalItems(
     const targetSy = parseSchoolYear(targetYearKey);
     const catalogSy = parseSchoolYear(catalogYearKey);
 
-    const cleanProjTarget = cleanProjectName(projectId);
-    const matchingProds = allProducts.filter(p => cleanProjectName(p.name) === cleanProjTarget);
+    /*
+      O nome do pedido casa com o do catálogo SEM diferenciar maiúsculas quando a
+      grafia exata não existe: o pedido gravado diz "Suporte de cola quente" e o
+      catálogo "Suporte de Cola Quente". O projeto passa a ser chamado pelo nome
+      DO CATÁLOGO, que é o que a linha impressa carrega — senão a conferência
+      teria duas chaves para a mesma caixa, uma faltando e a outra sobrando.
+    */
+    const matchingProds = produtosDoProjeto(projectId, allProducts);
+    const cleanProjTarget = matchingProds.length > 0 ? cleanProjectName(matchingProds[0].name) : cleanProjectName(projectId);
 
     /*
       Quantas UNIDADES FÍSICAS uma quantidade pedida vira, e quanto cada uma pesa.
@@ -790,6 +1203,9 @@ export function expandAssignmentsToPhysicalItems(
 
       teacherProdsToUse.forEach(prod => {
         const seq = extractSequence(prod);
+        // O Maker Lab Class chama o professor de Mediador (`professorChamadoDe`,
+        // dado do catálogo); o resto continua "1x Professor".
+        const relacaoDoProfessor = prod.relacaoFixa || `1x ${prod.professorChamadoDe || 'Professor'}`;
         unidadesDe(prod)(teacherQuantity).forEach((u, q) => {
           physicalItems.push({
             id: `phys-${assignmentId}-prof-${prod.id}-${q}`,
@@ -804,10 +1220,10 @@ export function expandAssignmentsToPhysicalItems(
             unitWeightKg: u.peso,
             bundleSize: u.bundleSize,
             variante: u.variante,
-            relation: '1x Professor',
+            relation: relacaoDoProfessor,
             product: {
               ...prod,
-              ratio: '1x Professor',
+              ratio: relacaoDoProfessor,
               year: targetSy.label
             }
           });
@@ -842,11 +1258,17 @@ export function convertOrderItemsToAssignments(
   orderItems.forEach((item, idx) => {
     const cleanProj = cleanProjectName(item.product.name);
     let targetSy: SchoolYear;
+    const serieBruta = item.targetYearKey || item.product.year;
     try {
-      targetSy = parseSchoolYear(item.targetYearKey || item.product.year);
+      targetSy = parseSchoolYear(serieBruta);
     } catch {
+      // Antes caía em "1º Ano" calado: volume com cabeçalho e série errados e
+      // auditoria aprovando. Agora o pedido inteiro reprova, com o texto na mão.
+      problemas?.push(`SÉRIE NÃO RECONHECIDA: "${serieBruta}" em ${cleanProj} — o projeto foi tratado como 1º Ano. Corrija a série.`);
       targetSy = parseSchoolYear('1º Ano');
     }
+    const duvida = avisoDeSerie(serieBruta);
+    if (duvida) problemas?.push(`SÉRIE AMBÍGUA: ${duvida} (${cleanProj}).`);
 
     let catalogSy: SchoolYear;
     try {
@@ -959,7 +1381,15 @@ function addItemToVolume(vol: Volume, item: PhysicalItem | { product: any; quant
   const pacote = ('bundleSize' in item ? item.bundleSize : undefined) as number | undefined;
   const pesoDaUnidade = unitW * (pacote || 1);
 
-  const existing = vol.items.find(i =>
+  /*
+    UMA LINHA POR CAIXA quando a QNT conta unidades (`qntEmUnidades`: o suporte).
+
+    Três caixas de 4 suportes somadas viravam "QNT 12, Caixa 1/1" — e quem lê o
+    papel entende UMA caixa com 12, que não cabe (o máximo é 4 por caixa; a casa
+    repetiu isso várias vezes). Cada caixa física é uma linha: QNT 4, 0,616 kg.
+  */
+  const umaPorCaixa = qntEmUnidades(prod);
+  const existing = umaPorCaixa ? undefined : vol.items.find(i =>
     i.product.id === prod.id
     && (i.destination || vol.category) === dest
     && i.targetYearKey === alvo
@@ -968,11 +1398,13 @@ function addItemToVolume(vol: Volume, item: PhysicalItem | { product: any; quant
     existing.quantity += qty;
     existing.totalWeight = Number((existing.quantity * pesoDaUnidade).toFixed(3));
   } else {
-    vol.items.push({
+    const linhas = umaPorCaixa ? qty : 1;
+    const qtdPorLinha = umaPorCaixa ? 1 : qty;
+    for (let n = 0; n < linhas; n++) vol.items.push({
       product: prod,
-      quantity: qty,
+      quantity: qtdPorLinha,
       bundleSize: pacote,
-      totalWeight: Number((qty * pesoDaUnidade).toFixed(3)),
+      totalWeight: Number((qtdPorLinha * pesoDaUnidade).toFixed(3)),
       destination: dest,
       targetYearKey: 'targetYearKey' in item ? item.targetYearKey : undefined,
       catalogYearKey: 'catalogYearKey' in item ? item.catalogYearKey : undefined,
@@ -982,207 +1414,99 @@ function addItemToVolume(vol: Volume, item: PhysicalItem | { product: any; quant
   vol.totalWeight = Number((vol.totalWeight + qty * pesoDaUnidade).toFixed(3));
 }
 
+/**
+ * A ordem das linhas dentro do volume: aluno antes de professor; depois a
+ * `chaveDeOrdem` — série crescente, Introdutório -> Base -> Complementar (pelo
+ * campo `introdutorio` do catálogo, não pelo nome: "Ancient Civilization" não
+ * passa na frente de "Hot Glue" só porque A < H), projeto, 1/3 -> 2/3 -> 3/3.
+ * Item sem série (suporte) na última linha.
+ */
 export function sortVolumeItems(items: PackedItem[]): void {
   items.sort((a, b) => {
-    // 1. Destination: Aluno before Professor
     const destA = a.destination || 'Aluno';
     const destB = b.destination || 'Aluno';
     if (destA !== destB) return destA === 'Aluno' ? -1 : 1;
-
-    // 2. Target year rank
-    const yrA = a.targetYearKey ? parseSchoolYear(a.targetYearKey).label : (a.product?.year || '');
-    const yrB = b.targetYearKey ? parseSchoolYear(b.targetYearKey).label : (b.product?.year || '');
-    const yrCmp = compareSchoolYears(yrA, yrB);
-    if (yrCmp !== 0) return yrCmp;
-
-    // 3. Type: Base before Complementar
-    const typeA = a.product?.type || 'Base';
-    const typeB = b.product?.type || 'Base';
-    if (typeA !== typeB) return typeA === 'Base' ? -1 : 1;
-
-    // 4. Sequence box number: 1/3, 2/3, 3/3
-    const seqA = extractSequence(a.product);
-    const seqB = extractSequence(b.product);
-    const matchA = seqA.match(/^(\d+)/);
-    const matchB = seqB.match(/^(\d+)/);
-    const numA = matchA ? parseInt(matchA[1], 10) : 999;
-    const numB = matchB ? parseInt(matchB[1], 10) : 999;
-    if (numA !== numB) return numA - numB;
-
-    return (a.product?.name || '').localeCompare(b.product?.name || '');
+    return comparar(chaveDeOrdem(a), chaveDeOrdem(b));
   });
 }
 
 /**
- * Ordena e numera os volumes.
+ * Ordena e numera os volumes. Só depende do CONTEÚDO de cada volume — a mesma
+ * carga sai com a mesma numeração pelo app e pelo CLI, digitada em qualquer
+ * ordem, e reordenar de novo um romaneio já ordenado não muda nada.
  *
- * A regra que faltava é a **sequência da caixa**: 1/3 tem de sair num volume
- * anterior ao da 2/3, e o tubo 2/2 depois da coletiva 1/2. Antes a ordem era
- * decidida só pelo TIPO de embalagem, e o espaguete tinha prioridade 0 — então
- * o espaguete 2/2 da Nossa Água virava o volume 1 e a coletiva 1/2 o volume 2,
- * de trás para frente na doca.
+ * ALUNO, série a série (pela menor série do volume):
+ *   coletivas puras da série -> tubo, plástica, espaguete da série -> mistos que
+ *   começam nela. Dentro do mesmo tipo, na ordem das caixas (1/3 antes de 2/3) e,
+ *   entre volumes iguais, o mais cheio primeiro.
  *
- * Quando o empacotamento mistura sequências no mesmo volume (permitido, e só
- * acontece quando economiza volume), ordenar pela MENOR sequência de cada
- * volume ainda deixa a leitura progredindo.
+ * PROFESSOR: todas as coletivas primeiro, na ordem do fluxo (série crescente), e
+ * só então as embalagens exclusivas, também por série. Caso real do Parthenon:
+ * o tubo saía no volume 1 e a coletiva no 2, porque o tubo era "puro de 6º" e a
+ * coletiva um "misto" que começava no 6º — a casa corrigiu à mão. O suporte não
+ * tem série e não conta em nada disto.
  */
 function ordenarENumerar(volumes: Volume[]): void {
-  /**
-   * A ordem das embalagens dentro do bloco da série, como a doca monta a pilha:
-   * **coletiva em cima, depois tubo, plástica e espaguete.**
-   *
-   * Pedido da casa. Antes a ordem era plástica → espaguete → tubo, e — pior — o
-   * TIPO só era consultado depois da sequência da caixa. No romaneio do PH Barra
-   * isso jogava a coletiva de complementares do Fossil hunters para o volume 14,
-   * depois de onze tubos, porque complementar entra numa faixa de sequência
-   * acima (+100). Ela tem de ser o volume 3, logo abaixo das outras coletivas.
-   */
+  const COLETIVA = EXTERNAL_PACKAGES.COLLECTIVE.label;
   const prioridadeTipo = (tipo: string) => {
-    if (tipo === EXTERNAL_PACKAGES.COLLECTIVE.label) return 0;
-    if (tipo === EXTERNAL_PACKAGES.TUBE.countFilter || tipo === 'Caixa Tubo' || tipo === 'Tubo') return 1;
-    if (tipo === EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter || tipo === 'Caixa Plástica') return 2;
-    if (tipo === EXTERNAL_PACKAGES.SPAGHETTI.label) return 3;
+    if (tipo === COLETIVA) return 0;
+    if (tipo === EXTERNAL_PACKAGES.TUBE.countFilter || tipo === EXTERNAL_PACKAGES.TUBE.label || tipo === 'Tubo') return 1;
+    if (tipo === EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter || tipo === EXTERNAL_PACKAGES.PLASTIC_BOX.label) return 2;
+    if (tipo === EXTERNAL_PACKAGES.SPAGHETTI.label || tipo === 'Espaguete') return 3;
     return 4;
   };
 
-  /**
-   * Sequência do volume, medida no PROJETO DOMINANTE — o que tem mais caixas ali
-   * dentro.
-   *
-   * Duas armadilhas resolvidas aqui, as duas descobertas em varredura:
-   *
-   * 1. Base e Complementar numeram por conta própria: a 3/3 da Base convive com
-   *    uma 1/1 Complementar do mesmo projeto. Somadas na mesma escala, o volume
-   *    das 3/3 herdava "sequência 1" e furava a fila. Por isso a Complementar
-   *    entra numa faixa acima (+100).
-   *
-   * 2. Sequências de projetos DIFERENTES não são comparáveis. Num volume misto
-   *    com 3 caixas 3/3 do Porquinhos e 2 caixas 1/1 de outro projeto, o 1/1
-   *    alheio puxava o mínimo para 1 e jogava o 3/3 do Porquinhos para antes do
-   *    seu próprio 2/3. Medir só o projeto dominante resolve.
-   */
-  const faixaSequencia = (v: Volume): [number, number] => {
-    if (v.items.length === 0) return [999, 999];
-
-    const porProjeto = new Map<string, number>();
-    v.items.forEach(i => {
-      const p = cleanProjectName(i.product?.name || '');
-      porProjeto.set(p, (porProjeto.get(p) || 0) + i.quantity);
+  type Info = { series: number[]; chave: string; u: number; conteudo: string; tipo: number };
+  const info = new Map<Volume, Info>();
+  for (const v of volumes) {
+    const comSerie = v.items.filter(i => !ehSemSerie(i.product));
+    const series = [...new Set(comSerie.map(i => rankDaSerie(i.targetYearKey || i.product?.year)))].sort((a, b) => a - b);
+    if (series.length === 0) series.push(rankDaSerie(v.year));
+    const chaves = v.items.map(i => chaveDeOrdem(i)).sort(comparar);
+    info.set(v, {
+      series,
+      chave: chaves[0] || '',
+      u: v.items.reduce((s, i) => s + unidadesDaCaixa(i.product) * i.quantity, 0),
+      conteudo: v.items.map(i => `${i.product?.id}|${i.quantity}|${i.bundleSize ?? 1}|${i.variante ?? ''}`).sort().join(','),
+      tipo: prioridadeTipo(v.type)
     });
-    const dominante = [...porProjeto.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
-
-    const nums = v.items
-      .filter(i => cleanProjectName(i.product?.name || '') === dominante)
-      .map(i => {
-        const seq = parseInt(extractSequence(i.product).split('/')[0] || '1', 10);
-        const tier = i.product?.type === 'Complementar' ? 100 : 0;
-        return tier + (Number.isFinite(seq) ? seq : 1);
-      });
-
-    return nums.length ? [Math.min(...nums), Math.max(...nums)] : [999, 999];
-  };
-
-  /*
-    Só o RANK do ano, não o rótulo inteiro.
-
-    `compareSchoolYears` resolve "1º Ano" e "1º Ano e 2º Ano" no mesmo rank e
-    desempata pelo texto — o que enfiava o volume misto depois de todos os puros
-    do mesmo ano, antes de a sequência ser sequer consultada. Resultado: um tubo
-    2/2 puro saía antes da coletiva 1/2 que estava num volume misto.
-
-    Comparando só o rank, o misto fica no bloco do menor ano que carrega (como o
-    CLAUDE.md pede) e a ordem das caixas decide dentro do bloco.
-  */
-  const rankAno = (v: Volume): number => {
-    try { return parseSchoolYear(v.year).sortRank; } catch { return 999; }
-  };
-
-  /**
-   * Quantas séries diferentes o volume carrega. Puro = 1, misto = 2 ou mais.
-   *
-   * O volume misto fica no FIM do bloco da série menor que ele carrega, nunca
-   * no meio. Como o rank dele é o do ano menor, sem esta conta ele se
-   * intercalava com os puros: no PH Jockey o volume 2 era 1º+4º, os volumes 3 a
-   * 12 voltavam a ser só 1º, e só então vinha o 4º. Lendo na doca, o ano ia e
-   * voltava. Agora sai 1º puro do 1 ao 11, o misto no 12, e o 4º a partir do 13.
-   *
-   * Isto mexe SÓ na ordem — o conteúdo de cada volume e a contagem não mudam.
-   */
-  const quantasSeries = (v: Volume): number => {
-    const chaves = new Set<string>();
-    for (const it of v.items) {
-      if (it.targetYearKey) { chaves.add(it.targetYearKey); continue; }
-      try { if (it.product?.year) chaves.add(parseSchoolYear(it.product.year).key); } catch { /* empty */ }
-    }
-    return chaves.size || 1;
-  };
-
-  /**
-   * Assinatura do conteúdo do volume — o desempate final da ordenação.
-   *
-   * Começa pelo NOME do projeto dominante, para que volumes parecidos fiquem
-   * vizinhos na doca, e só então desce ao detalhe (produto, quantidade, pacote).
-   * Não depende de nada fora do volume, que é o ponto.
-   */
-  const conteudoDoVolume = (v: Volume): string => {
-    const itens = v.items.map(i =>
-      `${cleanProjectName(i.product?.name || '')}|${i.product?.id}|${i.quantity}|${i.bundleSize ?? 1}`).sort();
-    const dominante = itens.length ? itens[0].split('|')[0] : '';
-    return `${dominante}##${itens.join(',')}`;
-  };
+  }
 
   volumes.sort((a, b) => {
     if (a.category !== b.category) return a.category === 'Aluno' ? -1 : 1;
+    const A = info.get(a)!, B = info.get(b)!;
 
-    const ra = rankAno(a), rb = rankAno(b);
-    if (ra !== rb) return ra - rb;
+    if (a.category === 'Professor') {
+      // Coletivas antes de qualquer embalagem exclusiva.
+      const ca = A.tipo === 0 ? 0 : 1, cb = B.tipo === 0 ? 0 : 1;
+      if (ca !== cb) return ca - cb;
+      if (A.series[0] !== B.series[0]) return A.series[0] - B.series[0];
+      // No fluxo, o volume que termina numa série menor vem antes.
+      const ua = A.series[A.series.length - 1], ub = B.series[B.series.length - 1];
+      if (ua !== ub) return ua - ub;
+      if (A.tipo !== B.tipo) return A.tipo - B.tipo;
+    } else {
+      if (A.series[0] !== B.series[0]) return A.series[0] - B.series[0];
+      // Coletiva antes de tubo, plástica e espaguete da série — TODAS as
+      // coletivas que abrem com ela, puras E mistas. Só com as puras, a série
+      // que não tem coletiva pura (Passos Firmes: o 2º só vai na 2º+6º) abria
+      // o romaneio pelo espaguete, numerado antes da coletiva com as bases dela.
+      const ca = A.tipo === 0 ? 0 : 1, cb = B.tipo === 0 ? 0 : 1;
+      if (ca !== cb) return ca - cb;
+      // Puro antes de misto: o misto fecha o bloco da série menor.
+      if (A.series.length !== B.series.length) return A.series.length - B.series.length;
+      // Mistos da mesma série andam juntos (1º+2º antes de 1º+3º).
+      for (let k = 0; k < A.series.length; k++) {
+        if (A.series[k] !== B.series[k]) return A.series[k] - B.series[k];
+      }
+      // Coletiva antes de tubo, plástica e espaguete da mesma série.
+      if (A.tipo !== B.tipo) return A.tipo - B.tipo;
+    }
 
-    // Puro antes de misto: o volume que junta duas séries fecha o bloco da
-    // série menor, em vez de aparecer no meio dela.
-    const pa = quantasSeries(a), pb = quantasSeries(b);
-    if (pa !== pb) return pa - pb;
-
-    // Volumes da MESMA faixa andam juntos. Entre os mistos de um mesmo bloco há
-    // rótulos diferentes ("1º Ano e 2º Ano", "1º Ano e 3º Ano") com o mesmo rank
-    // e a mesma contagem de séries; sem esta linha o desempate caía na embalagem
-    // e na sequência, e a faixa saía 1º+2º, 1º+3º, 1º+2º de novo. Na doca o ano
-    // ia e voltava — o mesmo defeito do PH Jockey, sobrando na parte mista.
-    // Em bloco puro o rótulo é idêntico e esta comparação não decide nada.
-    const faixa = a.year.localeCompare(b.year);
-    if (faixa !== 0) return faixa;
-
-    // A EMBALAGEM manda dentro do bloco, antes da sequência da caixa: todas as
-    // coletivas da série, depois todos os tubos. Era o inverso, e uma coletiva
-    // de complementares caía atrás de onze tubos.
-    const tipo = prioridadeTipo(a.type) - prioridadeTipo(b.type);
-    if (tipo !== 0) return tipo;
-
-    // Dentro da mesma embalagem, a sequência das caixas: 1/3 antes de 2/3.
-    const [minA, maxA] = faixaSequencia(a);
-    const [minB, maxB] = faixaSequencia(b);
-    if (minA !== minB) return minA - minB;
-    if (maxA !== maxB) return maxA - maxB;
-
-    /*
-      ÚLTIMO critério: o que está DENTRO do volume.
-
-      Sem ele sobrava empate — dois volumes do mesmo bloco, mesma mistura, mesma
-      embalagem e mesma sequência não tinham como se separar. `Array.sort` é
-      estável, então o desempate caía na ordem em que os PROJETOS foram
-      informados, que não é propriedade da carga: o CLI recebe na ordem do
-      planejamento e o app na ordem alfabética da tela.
-
-      Resultado: a mesma carga saía com numeração diferente nos dois caminhos. No
-      Agostiniano Mendel, 6 dos 116 volumes trocavam de etiqueta — o volume 5 era
-      o do Cinema no app e o do Circuito Elétrico no script. Carga idêntica,
-      papéis que não se conferem um pelo outro.
-
-      A chave é o conteúdo em ordem fixa, então a numeração passa a ser função só
-      da carga. Isto NÃO reordena bloco nenhum: só decide dentro de um grupo que
-      já empatou em série, mistura, embalagem e sequência.
-    */
-    return conteudoDoVolume(a).localeCompare(conteudoDoVolume(b));
+    const c = comparar(A.chave, B.chave);
+    if (c !== 0) return c;
+    if (A.u !== B.u) return B.u - A.u;
+    return comparar(A.conteudo, B.conteudo);
   });
 
   renumerarVolumes(volumes);
@@ -1205,9 +1529,16 @@ export function renumerarVolumes(volumes: Volume[]): Volume[] {
   return volumes;
 }
 
+/**
+ * A faixa do volume: as séries que ele carrega. O item sem série (suporte) não
+ * entra — senão a última coletiva do professor virava "2º Ano e 8º Ano" por
+ * causa do ano que o cadastro do suporte é obrigado a ter. Só se o volume tiver
+ * APENAS itens sem série a faixa usa o ano deles.
+ */
 export function buildYearHeading(volume: Volume): string {
+  const comSerie = volume.items.filter(it => !ehSemSerie(it.product));
   const years = Array.from(new Set(
-    volume.items.map(it => {
+    (comSerie.length ? comSerie : volume.items).map(it => {
       if (it.targetYearKey) {
         return parseSchoolYear(it.targetYearKey).label;
       }
@@ -1218,581 +1549,210 @@ export function buildYearHeading(volume: Volume): string {
   return formatYearHeader(years);
 }
 
+/** Volume de embalagem exclusiva (tubo, caixa plástica): uma caixa, um volume. */
+function volumeExclusivo(item: PhysicalItem, categoria: 'Aluno' | 'Professor'): Volume {
+  let boxType: string = item.packagingType;
+  let boxDim = EXTERNAL_PACKAGES.COLLECTIVE.dimensions;
+  if (boxType === 'Caixa Tubo' || boxType === 'Tubo') {
+    boxType = EXTERNAL_PACKAGES.TUBE.countFilter;
+    boxDim = EXTERNAL_PACKAGES.TUBE.dimensions;
+  } else if (boxType === 'Caixa Plástica') {
+    boxType = EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter;
+    boxDim = EXTERNAL_PACKAGES.PLASTIC_BOX.dimensions;
+  }
+  return {
+    volumeNumber: 0,
+    type: boxType,
+    dimensions: boxDim,
+    items: [{
+      product: item.product,
+      quantity: 1,
+      totalWeight: item.unitWeightKg,
+      destination: categoria,
+      targetYearKey: item.targetYearKey,
+      catalogYearKey: item.catalogYearKey,
+      assignmentId: item.assignmentId
+    }],
+    totalWeight: item.unitWeightKg,
+    year: parseSchoolYear(item.targetYearKey).label,
+    category: categoria,
+    targetYearKeys: [item.targetYearKey]
+  };
+}
+
 /**
- * Deterministic packing algorithm taking PhysicalItems
+ * Medidas da embalagem do espaguete — decisão da casa, 16/12/2026.
+ *
+ * Os espaguetes viajam EM PÉ: a altura é a de um espaguete (160 cm, o padrão do
+ * Brasil) mais 4 de folga e não muda. A base é uma GRADE quase quadrada, 6 cm
+ * (o diâmetro) por espaguete mais 4 de folga em cada lado — cresce com a
+ * quantidade: 20 espaguetes são 5 x 4 = 34 x 28 x 164 cm; 6 são 22 x 16 x 164.
+ * Diâmetro e comprimento são suposições até a casa medir o espaguete real.
+ */
+export const ESPAGUETE_DIAMETRO_CM = 6;
+export const ESPAGUETE_COMPRIMENTO_CM = 160;
+export const ESPAGUETE_FOLGA_CM = 4;
+
+export function dimensaoDaEmbalagemDeEspaguete(totalDeEspaguetes: number): string {
+  const n = Math.max(1, Math.round(totalDeEspaguetes));
+  const lado = Math.ceil(Math.sqrt(n));
+  const outro = Math.ceil(n / lado);
+  const cm = (k: number) => k * ESPAGUETE_DIAMETRO_CM + ESPAGUETE_FOLGA_CM;
+  return `${cm(lado)} x ${cm(outro)} x ${ESPAGUETE_COMPRIMENTO_CM + ESPAGUETE_FOLGA_CM} cm`;
+}
+
+/** Quantos espaguetes há num volume de espaguete (soma dos itens, aluno + professor). */
+export function totalDeEspaguetesDoVolume(v: Volume): number {
+  return v.items.reduce((s, i) => s + (i.bundleSize ?? 1) * (i.quantity || 1), 0);
+}
+
+/**
+ * Espaguete: UMA embalagem por projeto e série, com o material do aluno E o do
+ * professor juntos (decisão da casa, 16/12/2026 — o espaguete é leve e
+ * volumoso, e duas embalagens de uma série só encareciam o frete). É a exceção
+ * à regra "professor não divide volume com aluno".
+ *
+ * O volume continua guardando os itens por DESTINO e por VARIANTE (com furo /
+ * sem furo), cada um com o seu peso: é isso que a auditoria confere. Quem
+ * escreve o papel (`.xlsx` e tela) junta tudo numa linha só, QNT 1.
+ * Sem aluno, o volume é do professor, e vice-versa. `dividirPorDestino` separa
+ * de novo quando as duas remessas saem em dias diferentes.
+ */
+function volumesDeEspaguete(itens: PhysicalItem[]): Volume[] {
+  const sacos = new Map<string, PhysicalItem[]>();
+  itens.forEach(item => {
+    const chave = `${item.projectId}__${item.targetYearKey}`;
+    if (!sacos.has(chave)) sacos.set(chave, []);
+    sacos.get(chave)!.push(item);
+  });
+
+  const volumes: Volume[] = [];
+  for (const lote of sacos.values()) {
+    const ref = lote.find(u => u.destination === 'Aluno') ?? lote[0];
+    // Peso da embalagem = soma dos pesos unitários do catálogo. Nada de constante.
+    const pesoDoSaco = Number(lote.reduce((acc, u) => acc + (u.unitWeightKg || 0), 0).toFixed(3));
+    const nomeLimpo = ref.product.name
+      .replace(/\s*\(?(?:Pacote|Embalagem)\s*(?:c\/|com)?\s*\d+\)?$/i, '')
+      .trim();
+
+    const porDestinoEVariante = new Map<string, PhysicalItem[]>();
+    for (const u of lote) {
+      const k = `${u.destination}__${u.variante || ''}`;
+      if (!porDestinoEVariante.has(k)) porDestinoEVariante.set(k, []);
+      porDestinoEVariante.get(k)!.push(u);
+    }
+    // Aluno antes de professor, e dentro de cada um a ordem do catálogo.
+    const grupos = [...porDestinoEVariante.values()]
+      .sort((x, y) => (x[0].destination === y[0].destination ? 0 : x[0].destination === 'Aluno' ? -1 : 1));
+
+    volumes.push({
+      volumeNumber: 0,
+      type: EXTERNAL_PACKAGES.SPAGHETTI.label,
+      dimensions: dimensaoDaEmbalagemDeEspaguete(lote.length),
+      items: grupos.map(unidades => ({
+        product: { ...ref.product, name: nomeLimpo },
+        quantity: 1,
+        bundleSize: unidades.length,
+        variante: unidades[0].variante || undefined,
+        totalWeight: Number(unidades.reduce((a, u) => a + (u.unitWeightKg || 0), 0).toFixed(3)),
+        destination: unidades[0].destination,
+        targetYearKey: ref.targetYearKey,
+        catalogYearKey: ref.catalogYearKey,
+        assignmentId: unidades[0].assignmentId
+      })),
+      totalWeight: pesoDoSaco,
+      year: parseSchoolYear(ref.targetYearKey).label,
+      category: ref.destination,
+      targetYearKeys: [ref.targetYearKey]
+    });
+  }
+  return volumes;
+}
+
+/**
+ * Empacota a carga. Determinístico: só depende do que foi pedido, nunca da ordem.
+ *
+ * - Aluno: coletivas em duas fases (ver `empacotarColetivasDeAluno`); cada tubo e
+ *   cada caixa plástica num volume; o espaguete de um projeto num saco.
+ * - Professor: coletivas num fluxo só, em série crescente, suporte no fim (ver
+ *   `empacotarColetivasDeProfessor`); depois as embalagens exclusivas.
+ * - Professor e aluno nunca dividem volume, salvo `professorJuntoComAluno`.
  */
 export function packPhysicalItems(
   physicalItems: PhysicalItem[],
   opcoes: OpcoesEmpacotamento = {}
 ): Volume[] {
-  const studentItems = physicalItems.filter(i => i.destination === 'Aluno');
-  const teacherItems = physicalItems.filter(i => i.destination === 'Professor');
+  const ehEspaguete = (i: PhysicalItem) => i.packagingType === 'Espaguete';
+  const ehExclusivo = (i: PhysicalItem) => !ehEspaguete(i) && isSpecialPackaging(i.packagingType);
+  // Maleta complementar: coletiva só dela, empacotada à parte (mesmas regras de teto e piso).
+  const ehIsolado = (i: PhysicalItem) => !!i.product?.volumeIsolado;
+  const ehComum = (i: PhysicalItem) => !ehEspaguete(i) && !isSpecialPackaging(i.packagingType) && !ehIsolado(i);
+
+  const doAluno = physicalItems.filter(i => i.destination === 'Aluno');
+  const doProfessor = physicalItems.filter(i => i.destination === 'Professor');
 
   const volumes: Volume[] = [];
 
-  // 1. Pack Student Items by Target Year & Cycle
-  const studentByYearKey = new Map<string, PhysicalItem[]>();
-  studentItems.forEach(item => {
-    if (!studentByYearKey.has(item.targetYearKey)) {
-      studentByYearKey.set(item.targetYearKey, []);
-    }
-    studentByYearKey.get(item.targetYearKey)!.push(item);
-  });
+  // 1. Aluno
+  for (const grupo of empacotarColetivasDeAluno(doAluno.filter(ehComum))) {
+    volumes.push(volumeDeColetiva(grupo, 'Aluno'));
+  }
+  for (const grupo of empacotarColetivasDeAluno(doAluno.filter(ehIsolado))) {
+    volumes.push(volumeDeColetiva(grupo, 'Aluno'));
+  }
+  doAluno.filter(ehExclusivo).forEach(item => volumes.push(volumeExclusivo(item, 'Aluno')));
 
-  const sortedYearKeys = Array.from(studentByYearKey.keys()).sort((a, b) => compareSchoolYears(a, b));
+  // 2. Professor
+  let comunsDoProfessor = doProfessor.filter(ehComum);
 
-  for (const yearKey of sortedYearKeys) {
-    const itemsInYear = studentByYearKey.get(yearKey)!;
-    const yearSy = parseSchoolYear(yearKey);
-
-    const standardItems: PhysicalItem[] = [];
-    const specialItems: PhysicalItem[] = [];
-
-    itemsInYear.forEach(item => {
-      if (item.packagingType === 'Espaguete') {
-        return; // Espaguete items are handled in their own dedicated bundle step below
-      }
-      if (isSpecialPackaging(item.packagingType)) {
-        specialItems.push(item);
-      } else {
-        standardItems.push(item);
-      }
-    });
-
-    // Handle special student items (Tubo, Caixa Plástica)
-    specialItems.forEach(item => {
-      let boxType = item.packagingType;
-      let boxDim = EXTERNAL_PACKAGES.COLLECTIVE.dimensions;
-
-      if (boxType === 'Caixa Tubo' || boxType === 'Tubo') {
-        boxType = EXTERNAL_PACKAGES.TUBE.countFilter;
-        boxDim = EXTERNAL_PACKAGES.TUBE.dimensions;
-      } else if (boxType === 'Caixa Plástica') {
-        boxType = EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter;
-        boxDim = EXTERNAL_PACKAGES.PLASTIC_BOX.dimensions;
-      }
-
-      volumes.push({
-        volumeNumber: 0,
-        type: boxType,
-        dimensions: boxDim,
-        items: [{
-          product: item.product,
-          quantity: 1,
-          totalWeight: item.unitWeightKg,
-          destination: 'Aluno',
-          targetYearKey: item.targetYearKey,
-          catalogYearKey: item.catalogYearKey,
-          assignmentId: item.assignmentId
-        }],
-        totalWeight: item.unitWeightKg,
-        year: yearSy.label,
-        category: 'Aluno',
-        targetYearKeys: [item.targetYearKey]
-      });
-    });
-
-    // Group standard items by project
-    const byProject = new Map<string, PhysicalItem[]>();
-    standardItems.forEach(item => {
-      if (!byProject.has(item.projectId)) byProject.set(item.projectId, []);
-      byProject.get(item.projectId)!.push(item);
-    });
-
-    const yearLeftovers: PhysicalItem[] = [];
-
-    for (const [projId, projItems] of byProject.entries()) {
-      const sacos = projItems.filter(i => i.packagingType === 'Saco');
-      const rigids = projItems.filter(i => i.packagingType !== 'Saco');
-
-      rigids.sort((a, b) => {
-        if (a.type !== b.type) return a.type === 'Base' ? -1 : 1;
-        const seqA = parseInt(a.sequence.split('/')[0] || '1', 10);
-        const seqB = parseInt(b.sequence.split('/')[0] || '1', 10);
-        return seqA - seqB;
-      });
-
-      const totalRigids = rigids.length;
-      if (totalRigids > 0) {
-        const novoVolume = (): Volume => ({
-          volumeNumber: 0,
-          type: EXTERNAL_PACKAGES.COLLECTIVE.label,
-          dimensions: EXTERNAL_PACKAGES.COLLECTIVE.dimensions,
-          items: [],
-          totalWeight: 0,
-          year: yearSy.label,
-          category: 'Aluno',
-          targetYearKeys: [yearKey]
+  // Exceção pedida no arquivo do pedido: o professor pode pegar carona numa
+  // coletiva de aluno que já esteja aberta. Só encaixa em volume existente,
+  // nunca abre volume novo — o resultado nunca é pior que o padrão.
+  if (opcoes.professorJuntoComAluno && comunsDoProfessor.length > 0) {
+    const emCarona = new Set<PhysicalItem>();
+    for (const item of comunsDoProfessor) {
+      const candidatos = volumes
+        .filter(v => v.category === 'Aluno' && v.type === EXTERNAL_PACKAGES.COLLECTIVE.label)
+        .filter(v => canAddItemToVolumeState(
+          getVolumeState(v), { weight: item.unitWeightKg, product: item.product }
+        ))
+        .sort((a, b) => {
+          // Mesma série primeiro: mantém o bloco do romaneio coerente.
+          const aMesma = a.targetYearKeys?.includes(item.targetYearKey) ? 0 : 1;
+          const bMesma = b.targetYearKeys?.includes(item.targetYearKey) ? 0 : 1;
+          if (aMesma !== bMesma) return aMesma - bMesma;
+          // Depois o mais vazio, para não concentrar carga num volume só.
+          return getVolumeState(a).ocupacaoPontos - getVolumeState(b).ocupacaoPontos;
         });
-
-        const cabe = (vol: Volume, u: PhysicalItem) =>
-          canAddItemToVolumeState(getVolumeState(vol), { weight: u.unitWeightKg, product: u.product });
-
-        // Empacota de verdade. Duas fases por volume:
-        //   1) enche na ordem do catálogo até bater num teto;
-        //   2) antes de fechar, completa os slots que sobraram com a unidade
-        //      mais leve ainda pendente, mesmo que fora de ordem.
-        // A fase 2 é o que evita o volume com slot vago: quando a caixa 1/3
-        // (3,539 kg) trava o volume em 5 por peso, ainda cabe uma 3/3 (1,640 kg)
-        // no sexto slot. Sem ela, o 1º ano gasta 7 volumes onde bastam 6.
-        const montarGrupos = (lista: PhysicalItem[], completar: boolean): PhysicalItem[][] => {
-          const pendentes = [...lista];
-          const grupos: PhysicalItem[][] = [];
-
-          while (pendentes.length > 0) {
-            const vol = novoVolume();
-            const grupo: PhysicalItem[] = [];
-
-            while (pendentes.length > 0 && cabe(vol, pendentes[0])) {
-              const u = pendentes.shift()!;
-              addItemToVolume(vol, u);
-              grupo.push(u);
-            }
-
-            while (completar) {
-              let escolhido = -1;
-              let maisLeve = Infinity;
-              for (let k = 0; k < pendentes.length; k++) {
-                const u = pendentes[k];
-                if (cabe(vol, u) && u.unitWeightKg < maisLeve) {
-                  maisLeve = u.unitWeightKg;
-                  escolhido = k;
-                }
-              }
-              if (escolhido < 0) break;
-              const u = pendentes.splice(escolhido, 1)[0];
-              addItemToVolume(vol, u);
-              grupo.push(u);
-            }
-
-            if (grupo.length === 0) {           // item que não cabe sozinho
-              const u = pendentes.shift()!;
-              grupo.push(u);
-            }
-            grupos.push(grupo);
-          }
-          return grupos;
-        };
-
-        // Só quebra a ordem do catálogo se isso realmente eliminar um volume.
-        const emOrdem = montarGrupos(rigids, false);
-        const completo = montarGrupos(rigids, true);
-        const grupos = completo.length < emOrdem.length ? completo : emOrdem;
-
-        // Espalha a carga entre os volumes já criados, sem criar volume novo:
-        // 6,6,6,1 vira 5,5,5,5. Coletiva com 1 ou 2 caixas amassa no transporte.
-        for (let passo = 0; passo < grupos.length * 6; passo++) {
-          grupos.sort((a, b) => a.length - b.length);
-          const menor = grupos[0];
-          const maior = grupos[grupos.length - 1];
-          if (maior.length - menor.length < 2) break;
-
-          const volMenor = novoVolume();
-          menor.forEach(u => addItemToVolume(volMenor, u));
-          const candidato = [...maior]
-            .sort((a, b) => a.unitWeightKg - b.unitWeightKg)
-            .find(u => cabe(volMenor, u));
-          if (!candidato) break;
-
-          maior.splice(maior.indexOf(candidato), 1);
-          menor.push(candidato);
-        }
-
-        for (const grupo of grupos) {
-          grupo.sort((a, b) => {
-            if (a.type !== b.type) return a.type === 'Base' ? -1 : 1;
-            return parseInt(a.sequence, 10) - parseInt(b.sequence, 10);
-          });
-          const vol = novoVolume();
-          grupo.forEach(u => addItemToVolume(vol, u));
-          if (vol.items.length > 0) volumes.push(vol);
-        }
-
-        const projVols = volumes.filter(v => v.targetYearKeys?.includes(yearKey)
-          && v.type === EXTERNAL_PACKAGES.COLLECTIVE.label && v.category === 'Aluno');
-
-        for (const saco of sacos) {
-          let placed = false;
-          for (const vol of projVols) {
-            const st = getVolumeState(vol);
-            if (st.quantidade10cm + st.quantidade5cm >= 3 && canAddItemToVolumeState(st, { weight: saco.unitWeightKg, product: saco.product })) {
-              addItemToVolume(vol, saco);
-              placed = true;
-              break;
-            }
-          }
-
-          // Tenta outra coletiva de aluno já aberta, mas SÓ DA MESMA SÉRIE.
-          //
-          // Antes isto aceitava qualquer série, o que economizava um volume de
-          // vez em quando — e custava a ordem: o saco do Comunicamão pousava
-          // numa coletiva do 2º ano e saía no volume 2 enquanto a base dele
-          // ficava no volume 26. Complementar tem de vir depois da base, e a
-          // posição do volume segue a série; ficando na série certa, a ordem se
-          // resolve sozinha.
-          if (!placed) {
-            for (const vol of volumes) {
-              if (vol.category !== 'Aluno' || vol.type !== EXTERNAL_PACKAGES.COLLECTIVE.label) continue;
-              if (!vol.targetYearKeys?.includes(yearKey)) continue;
-              const st = getVolumeState(vol);
-              if (st.quantidade10cm + st.quantidade5cm >= 3 &&
-                  canAddItemToVolumeState(st, { weight: saco.unitWeightKg, product: saco.product })) {
-                addItemToVolume(vol, saco);
-                placed = true;
-                break;
-              }
-            }
-          }
-
-          // Último recurso: abre espaço remanejando as caixas do próprio
-          // projeto. Sem esta etapa o saco saía sozinho, com zero rígidas em
-          // volta — justamente a regra que ele existe para cumprir, e o motor
-          // reprovava o próprio romaneio. Acontecia sempre que as bases
-          // fechavam a coletiva em cheio: 6 caixas de 10 cm ocupam as 12
-          // unidades e não sobra espaço para o saco.
-          if (!placed) placed = abrirEspacoParaSaco(volumes, projVols, saco, yearKey, yearSy.label);
-
-          if (!placed) yearLeftovers.push(saco);
-        }
-      } else {
-        yearLeftovers.push(...sacos);
+      if (candidatos.length > 0) {
+        addItemToVolume(candidatos[0], item);
+        // A marca diz "este volume mistura de propósito"; sem ela a mistura
+        // seria indistinguível de um erro do motor.
+        candidatos[0].professorJunto = true;
+        emCarona.add(item);
       }
     }
-
-    if (yearLeftovers.length > 0) {
-      for (const u of yearLeftovers) {
-        let placed = false;
-        const yearVols = volumes.filter(v => v.category === 'Aluno' && v.type === EXTERNAL_PACKAGES.COLLECTIVE.label && v.targetYearKeys?.includes(yearKey));
-        for (const vol of yearVols) {
-          const st = getVolumeState(vol);
-          if (canAddItemToVolumeState(st, { weight: u.unitWeightKg, product: u.product })) {
-            addItemToVolume(vol, u);
-            placed = true;
-            break;
-          }
-        }
-
-        if (!placed) {
-          const newVol: Volume = {
-            volumeNumber: 0,
-            type: EXTERNAL_PACKAGES.COLLECTIVE.label,
-            dimensions: EXTERNAL_PACKAGES.COLLECTIVE.dimensions,
-            items: [],
-            totalWeight: 0,
-            year: yearSy.label,
-            category: 'Aluno',
-            targetYearKeys: [yearKey]
-          };
-          addItemToVolume(newVol, u);
-          volumes.push(newVol);
-        }
-      }
-    }
+    comunsDoProfessor = comunsDoProfessor.filter(i => !emCarona.has(i));
   }
 
-  // 1.5 Optimize student volumes (consolidate subutilized boxes across years within the same school cycle)
-  optimizeStudentVolumes(volumes);
-
-  // 2. Pack Teacher Items
-  if (teacherItems.length > 0) {
-    const specialProfItems: PhysicalItem[] = [];
-    const standardProfItems: PhysicalItem[] = [];
-
-    teacherItems.forEach(item => {
-      if (item.packagingType === 'Espaguete') {
-        return; // Espaguete items are handled in their own dedicated bundle step below
-      }
-      if (isSpecialPackaging(item.packagingType)) {
-        specialProfItems.push(item);
-      } else {
-        standardProfItems.push(item);
-      }
-    });
-
-    specialProfItems.forEach(item => {
-      let boxType = item.packagingType;
-      let boxDim = EXTERNAL_PACKAGES.COLLECTIVE.dimensions;
-
-      if (boxType === 'Caixa Tubo' || boxType === 'Tubo') {
-        boxType = EXTERNAL_PACKAGES.TUBE.countFilter;
-        boxDim = EXTERNAL_PACKAGES.TUBE.dimensions;
-      } else if (boxType === 'Caixa Plástica') {
-        boxType = EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter;
-        boxDim = EXTERNAL_PACKAGES.PLASTIC_BOX.dimensions;
-      }
-
-      const itemSy = parseSchoolYear(item.targetYearKey);
-
-      volumes.push({
-        volumeNumber: 0,
-        type: boxType,
-        dimensions: boxDim,
-        items: [{
-          product: item.product,
-          quantity: 1,
-          totalWeight: item.unitWeightKg,
-          destination: 'Professor',
-          targetYearKey: item.targetYearKey,
-          catalogYearKey: item.catalogYearKey,
-          assignmentId: item.assignmentId
-        }],
-        totalWeight: item.unitWeightKg,
-        year: itemSy.label,
-        category: 'Professor',
-        targetYearKeys: [item.targetYearKey]
-      });
-    });
-
-    // Exceção pedida no arquivo do pedido: o professor pode pegar carona numa
-    // coletiva de aluno que já esteja aberta. Só encaixa em volume existente,
-    // nunca abre volume novo — então o resultado nunca é pior que o padrão, e
-    // quando o professor sozinho seria o último volume, é um volume a menos.
-    const professorEmCaronaIdx = new Set<number>();
-    if (opcoes.professorJuntoComAluno && standardProfItems.length > 0) {
-      standardProfItems.forEach((item, idx) => {
-        const candidatos = volumes
-          .filter(v => v.category === 'Aluno' && v.type === EXTERNAL_PACKAGES.COLLECTIVE.label)
-          .filter(v => canAddItemToVolumeState(
-            getVolumeState(v), { weight: item.unitWeightKg, product: item.product }
-          ))
-          .sort((a, b) => {
-            // Mesma série primeiro: mantém o bloco do romaneio coerente.
-            const aMesmaSerie = a.targetYearKeys?.includes(item.targetYearKey) ? 0 : 1;
-            const bMesmaSerie = b.targetYearKeys?.includes(item.targetYearKey) ? 0 : 1;
-            if (aMesmaSerie !== bMesmaSerie) return aMesmaSerie - bMesmaSerie;
-            // Depois o mais vazio, para não concentrar carga num volume só.
-            return getVolumeState(a).ocupacaoPontos - getVolumeState(b).ocupacaoPontos;
-          });
-
-        if (candidatos.length > 0) {
-          addItemToVolume(candidatos[0], item);
-          // A marca diz "este volume mistura de propósito". Sem ela, só a
-          // opção do pedido dizia isso — e quem lesse o volume depois (o
-          // documento, a auditoria de outra passada, um teste) via uma
-          // mistura sem explicação, indistinguível de um erro do motor.
-          candidatos[0].professorJunto = true;
-          professorEmCaronaIdx.add(idx);
-        }
-      });
-    }
-
-    const profItemsRestantes = standardProfItems.filter((_, idx) => !professorEmCaronaIdx.has(idx));
-
-    if (profItemsRestantes.length > 0) {
-      profItemsRestantes.sort((a, b) => {
-        const yrDiff = compareSchoolYears(a.targetYearKey, b.targetYearKey);
-        if (yrDiff !== 0) return yrDiff;
-        return a.projectId.localeCompare(b.projectId);
-      });
-
-      /*
-        O volume do professor obedece aos MESMOS tetos do volume de aluno.
-
-        Antes isto fatiava só por contagem — `ceil(total / 6)` e pronto — sem
-        olhar peso nenhum. No Agostiniano Mendel são 3 professores dos Três
-        Porquinhos, 3 caixas cada: o corte de 6 juntou 3 × 3,539 kg com
-        3 × 3,180 kg e fechou um volume de 20,157 kg. Seis caixas cabem em
-        espaço; 20 kg não cabem em regra nem nas costas de quem carrega.
-
-        O `balancedSizes` continua valendo como ALVO, para não sobrar um volume
-        quase vazio no fim. Mas quem manda é `canAddItemToVolumeState`: não
-        coube, abre outro.
-
-        O alvo é `total / 12`, não `total / 6`. O 6 supunha que toda caixa fosse
-        de 10 cm — que ocupa 2 unidades, e 6 × 2 dá a capacidade cheia. Quando as
-        caixas do professor são de 5 cm cabem 12, e o volume fechava na metade:
-        no Agostiniano Mendel eram 6 volumes para 45 unidades e 52,3 kg, um deles
-        com uma única caixa de 0,32 kg, onde 4 bastavam. Baixar o alvo não
-        afrouxa teto nenhum — peso, unidades e os limites de 10/5 cm continuam
-        conferidos caixa a caixa logo abaixo.
-      */
-      const totalItems = profItemsRestantes.length;
-      const sizes = balancedSizes(totalItems, Math.ceil(totalItems / 12));
-
-      let vol: Volume | null = null;
-      let vagasNoVolume = 0;
-      let idxTamanho = 0;
-
-      for (const u of profItemsRestantes) {
-        const cabe = vol !== null
-          && vagasNoVolume > 0
-          && canAddItemToVolumeState(getVolumeState(vol), { weight: u.unitWeightKg, product: u.product });
-
-        if (!cabe) {
-          vol = {
-            volumeNumber: 0,
-            type: EXTERNAL_PACKAGES.COLLECTIVE.label,
-            dimensions: EXTERNAL_PACKAGES.COLLECTIVE.dimensions,
-            items: [],
-            totalWeight: 0,
-            year: parseSchoolYear(u.targetYearKey).label,
-            category: 'Professor',
-            targetYearKeys: []
-          };
-          volumes.push(vol);
-          vagasNoVolume = sizes[idxTamanho] ?? 6;
-          idxTamanho++;
-        }
-
-        addItemToVolume(vol!, u);
-        vagasNoVolume--;
-        vol!.targetYearKeys = Array.from(new Set([...(vol!.targetYearKeys || []), u.targetYearKey]));
-      }
-    }
+  for (const grupo of empacotarColetivasDeProfessor(comunsDoProfessor)) {
+    volumes.push(volumeDeColetiva(grupo, 'Professor'));
   }
-
-  // Handle Espaguete items
-  // Espaguete: tudo de um mesmo projeto vai num saco só, que ocupa 1 volume.
-  // Separado por destino — material de professor nunca divide volume com aluno.
-  const espagueteItems = physicalItems.filter(i => i.packagingType === 'Espaguete');
-  if (espagueteItems.length > 0) {
-    const sacosEspaguete = new Map<string, PhysicalItem[]>();
-    espagueteItems.forEach(item => {
-      const chave = `${item.destination}__${item.projectId}__${item.targetYearKey}`;
-      if (!sacosEspaguete.has(chave)) sacosEspaguete.set(chave, []);
-      sacosEspaguete.get(chave)!.push(item);
-    });
-
-    for (const lote of sacosEspaguete.values()) {
-      const refItem = lote[0];
-      const size = lote.length;
-      // Peso do saco = soma dos pesos unitários do catálogo. Nada de constante
-      // no código: se o peso do espaguete mudar, muda em products.ts e pronto.
-      const packageWeight = Number(
-        lote.reduce((acc, u) => acc + (u.unitWeightKg || 0), 0).toFixed(3)
-      );
-      const refSy = parseSchoolYear(refItem.targetYearKey);
-      const cleanName = refItem.product.name
-        .replace(/\s*\(?(?:Pacote|Embalagem)\s*(?:c\/|com)?\s*\d+\)?$/i, '')
-        .trim();
-
-      /*
-        Um SACO, mas uma LINHA por variante.
-
-        O volume continua sendo um só — todas as unidades do projeto vão no mesmo
-        saco. O que muda é o detalhamento: com furo e sem furo têm pesos
-        diferentes (0,220 e 0,288), e quem monta precisa saber quantos são de
-        cada. Numa linha só, `1 (embalagem com 38)` não diz nada disso.
-
-        Sem variantes, continua uma linha só, como sempre foi.
-      */
-      const porVariante = new Map<string, typeof lote>();
-      for (const u of lote) {
-        const k = (u as any).variante || '';
-        if (!porVariante.has(k)) porVariante.set(k, []);
-        porVariante.get(k)!.push(u);
-      }
-
-      const itens = [...porVariante.entries()].map(([variante, unidades]) => ({
-        product: { ...refItem.product, name: cleanName },
-        quantity: 1,
-        bundleSize: unidades.length,
-        variante: variante || undefined,
-        totalWeight: Number(unidades.reduce((a, u) => a + (u.unitWeightKg || 0), 0).toFixed(3)),
-        destination: refItem.destination,
-        targetYearKey: refItem.targetYearKey,
-        catalogYearKey: refItem.catalogYearKey,
-        assignmentId: refItem.assignmentId
-      }));
-
-      volumes.push({
-        volumeNumber: 0,
-        type: EXTERNAL_PACKAGES.SPAGHETTI.label,
-        dimensions: EXTERNAL_PACKAGES.SPAGHETTI.dimensions,
-        items: itens,
-        totalWeight: packageWeight,
-        year: refSy.label,
-        category: refItem.destination,
-        targetYearKeys: [refItem.targetYearKey]
-      });
-      void size;
-    }
+  for (const grupo of empacotarColetivasDeProfessor(doProfessor.filter(ehIsolado))) {
+    volumes.push(volumeDeColetiva(grupo, 'Professor'));
   }
+  doProfessor.filter(ehExclusivo).forEach(item => volumes.push(volumeExclusivo(item, 'Professor')));
+
+  // 3. Espaguete, dos dois destinos
+  volumes.push(...volumesDeEspaguete(physicalItems.filter(ehEspaguete)));
 
   volumes.forEach(v => {
     sortVolumeItems(v.items);
     v.year = buildYearHeading(v);
   });
 
-  // Sort volumes: Aluno before Professor, then targetYear sortRank, then type
-  juntarCaixaUnicaComProfessor(volumes);
-
   ordenarENumerar(volumes);
-
   return volumes;
-}
-
-/**
- * Uma caixa de aluno e uma de professor, da mesma série, viajam juntas.
- *
- * O caso é estreito de propósito: exatamente UMA caixa de cada lado. Sem isto,
- * um projeto com 1 base e 1 professor sai em dois volumes carregando uma caixa
- * cada — duas coletivas de 52x38x32 quase vazias, dois fretes, e as duas
- * amassando no caminho.
- *
- * Só junta dentro da MESMA série, porque na doca a conferência é por ano; e só
- * neste caso, porque para o resto a edição manual do romaneio é mais segura do
- * que o motor adivinhar.
- */
-function juntarCaixaUnicaComProfessor(volumes: Volume[]): void {
-  const coletiva = EXTERNAL_PACKAGES.COLLECTIVE.label;
-  const conta = (v: Volume) => v.items.reduce((s, i) => s + i.quantity, 0);
-
-  const solitarios = (categoria: 'Aluno' | 'Professor') =>
-    volumes.filter(v => v.category === categoria && v.type === coletiva && conta(v) === 1);
-
-  for (const volAluno of solitarios('Aluno')) {
-    if (!volumes.includes(volAluno)) continue;
-
-    const serieAluno = volAluno.targetYearKeys || [];
-    if (serieAluno.length !== 1) continue;   // volume misto não entra na regra
-
-    const volProf = solitarios('Professor').find(p => {
-      if (!volumes.includes(p)) return false;
-      const serieProf = p.targetYearKeys || [];
-      if (serieProf.length !== 1 || serieProf[0] !== serieAluno[0]) return false;
-      const item = p.items[0];
-      return canAddItemToVolumeState(getVolumeState(volAluno), {
-        weight: item.totalWeight ?? (item.product?.weight || 0),
-        product: item.product
-      });
-    });
-    if (!volProf) continue;
-
-    volProf.items.forEach(item => addItemToVolume(volAluno, { ...item, destination: 'Professor' }));
-
-    volAluno.professorJunto = true;
-    volumes.splice(volumes.indexOf(volProf), 1);
-  }
-}
-
-export function autoHealSaquinhos(volumes: Volume[]): Volume[] {
-  const vols: Volume[] = JSON.parse(JSON.stringify(volumes));
-
-  vols.forEach(v => {
-    if (v.type !== EXTERNAL_PACKAGES.COLLECTIVE.label) return;
-    const st = getVolumeState(v);
-    if (st.quantidadeSaco > 0 && st.quantidade10cm + st.quantidade5cm < 3) {
-      const saquinhoIdx = v.items.findIndex(it => ehSacoComplementar(it.product));
-
-      if (saquinhoIdx >= 0) {
-        const saquinhoItem = v.items[saquinhoIdx];
-        
-        const targetVol = vols.find(tVol => {
-          if (tVol === v || tVol.type !== EXTERNAL_PACKAGES.COLLECTIVE.label) return false;
-          const tSt = getVolumeState(tVol);
-          return (tSt.quantidade10cm + tSt.quantidade5cm >= 3) && canAddItemToVolumeState(tSt, { weight: saquinhoItem.totalWeight, product: saquinhoItem.product });
-        });
-
-        if (targetVol) {
-          v.items.splice(saquinhoIdx, 1);
-          addItemToVolume(targetVol, saquinhoItem);
-        }
-      }
-    }
-  });
-
-  return vols.filter(v => v.items.length > 0);
 }
 
 export function buildManifestFromVolumes(
@@ -1850,6 +1810,7 @@ export function buildManifestFromVolumes(
       types
     },
     originalAssignments: assignments,
+    catalogoUsado: opcoes.catalogo,
     expectedPhysicalItems
   };
 
@@ -1864,24 +1825,10 @@ export function generateManifestFromAssignments(
   linha?: string,
   opcoes: OpcoesEmpacotamento = {}
 ): Manifest {
-  const expectedPhysicalItems = expandAssignmentsToPhysicalItems(assignments, catalogProducts);
+  const expectedPhysicalItems = expandAssignmentsToPhysicalItems(assignments, opcoes.catalogo ?? catalogProducts);
 
-  // Attempt 1: Standard Packing
   const volumes = packPhysicalItems(expectedPhysicalItems, opcoes);
-  const manifest = buildManifestFromVolumes(volumes, assignments, expectedPhysicalItems, schoolName, date, linha, opcoes);
-
-  if (manifest.audit?.status === 'APROVADO') {
-    return manifest;
-  }
-
-  // Attempt 2: Auto-Heal Saquinhos
-  const healedVolumes = autoHealSaquinhos(volumes);
-  const healedManifest = buildManifestFromVolumes(healedVolumes, assignments, expectedPhysicalItems, schoolName, date, linha, opcoes);
-  if (healedManifest.audit?.status === 'APROVADO') {
-    return healedManifest;
-  }
-
-  return (healedManifest.audit?.errors.length || 0) < (manifest.audit?.errors.length || 0) ? healedManifest : manifest;
+  return buildManifestFromVolumes(volumes, assignments, expectedPhysicalItems, schoolName, date, linha, opcoes);
 }
 
 export function generateManifest(
@@ -1897,6 +1844,7 @@ export function generateManifest(
 
   // Pedido inconsistente reprova a carga: o motor empacotou alguma coisa, mas
   // não necessariamente o que a escola pediu.
+  manifest.problemasDoPedido = problemasDoPedido;
   if (problemasDoPedido.length > 0 && manifest.audit) {
     manifest.audit.errors.push(...problemasDoPedido);
     manifest.audit.status = 'REPROVADO';
@@ -1912,6 +1860,12 @@ export function auditManifest(
 ) {
   const errors: string[] = [];
   const warnings: string[] = [];
+
+  // Projeto pedido que o catálogo não atende: sem isto ele some sem erro (ver `pedidosSemCatalogo`).
+  const catalogoDaCarga = opcoes.catalogo ?? manifest.catalogoUsado ?? catalogProducts;
+  const semCatalogo = pedidosSemCatalogo(originalAssignments || manifest.originalAssignments || [], catalogoDaCarga);
+  errors.push(...semCatalogo.erros);
+  warnings.push(...semCatalogo.avisos);
 
   const volumeAudits: Array<{
     volumeNumber: string;
@@ -1946,6 +1900,7 @@ export function auditManifest(
     let caixas10cm = 0;
     let caixas5cm = 0;
     let sacos = 0;
+    let unidadesMaletas = 0;
     let specialCount = 0;
     let volWeight = 0;
     const projectSet = new Set<string>();
@@ -1962,6 +1917,8 @@ export function auditManifest(
 
       if (isSpecialPackaging(pkg as string) || (pkg as string) === 'Espaguete' || (pkg as string) === 'Caixa Tubo' || (pkg as string) === 'Tubo' || (pkg as string) === 'Caixa Plástica' || vol.type === EXTERNAL_PACKAGES.SPAGHETTI.label || vol.type === EXTERNAL_PACKAGES.TUBE.countFilter || vol.type === EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter) {
         specialCount += q;
+      } else if (maletasPorColetiva(item.product)) {
+        unidadesMaletas += q * (TETO_UNIDADES / maletasPorColetiva(item.product));
       } else if (pkg === 'Inspiramaker 10cm') {
         caixas10cm += q;
       } else if (pkg === 'Inspiramaker 5cm') {
@@ -1976,11 +1933,11 @@ export function auditManifest(
     volWeight = Number(volWeight.toFixed(3));
     totalCalculatedWeight += volWeight;
 
-    const points = (caixas10cm * 5) + (caixas5cm * 3) + (sacos * 5);
-    const total5cmUnits = (caixas10cm * 2) + caixas5cm + (sacos * 2);
+    const points = (caixas10cm * 5) + (caixas5cm * 3) + (sacos * 5) + unidadesMaletas * (CAPACIDADE_PONTOS / TETO_UNIDADES);
+    const total5cmUnits = Number(((caixas10cm * 2) + caixas5cm + (sacos * 2) + unidadesMaletas).toFixed(4));
 
     if (vol.type === EXTERNAL_PACKAGES.COLLECTIVE.label) {
-      if (total5cmUnits > 12 || points > CAPACIDADE_PONTOS) {
+      if (total5cmUnits > TETO_UNIDADES + FOLGA_U || points > CAPACIDADE_PONTOS + FOLGA_U) {
         volReasons.push(`Ocupação volumétrica ultrapassa o limite da caixa coletiva (máx. 12 un. equivalentes / ${CAPACIDADE_PONTOS} pts; atual: ${total5cmUnits} un. / ${points} pts).`);
       }
       if (caixas10cm > MAX_CAIXAS_10CM) {
@@ -2067,7 +2024,9 @@ export function auditManifest(
     // quem mexesse no empacotador quebrava a regra em silêncio, que é
     // exatamente a armadilha que o CLAUDE.md descreve. Agora é conferido.
     const destinosNoVolume = new Set(vol.items.map(it => it.destination || vol.category));
-    if (destinosNoVolume.has('Aluno') && destinosNoVolume.has('Professor')) {
+    // Única exceção de fábrica: a embalagem do espaguete leva aluno E professor (casa, 16/12/2026).
+    const ehEmbalagemDeEspaguete = /espaguete|^embalagem$/i.test(String(vol.type || '').trim());
+    if (destinosNoVolume.has('Aluno') && destinosNoVolume.has('Professor') && !ehEmbalagemDeEspaguete) {
       const texto = `Volume ${vol.volumeNumber} (${vol.year}): material do professor dividindo volume com material de aluno.`;
       if (vol.professorJunto) {
         warnings.push(`${texto} Uma caixa de cada, mesma série — juntas para não despachar dois volumes quase vazios.`);
@@ -2178,6 +2137,49 @@ export function auditManifest(
       ...Object.keys(shippedKeyCounts)
     ])).sort();
 
+    // Tabela por projeto: pedido x expedido, em kits. O expedido sai da razão
+    // expedido/esperado das chaves do projeto (a pior, ou a maior se só sobrou):
+    // caixa faltando derruba a linha — não se esconde atrás da caixa que veio inteira.
+    {
+      const razoes: Record<string, number[]> = {};
+      todasAsChaves.forEach(key => {
+        const [proj, yKey, dest, tipo] = key.split('__');
+        const balde = dest === 'Professor' ? 'prof' : tipo === 'Complementar' ? 'comp' : 'base';
+        const k = `${proj}__${yKey}__${balde}`;
+        const e = expectedKeyCounts[key] || 0, s = shippedKeyCounts[key] || 0;
+        (razoes[k] = razoes[k] || []).push(e === 0 ? Infinity : s / e);
+      });
+      const razaoDe = (k: string): number | null => {
+        const r = razoes[k];
+        if (!r || r.length === 0) return null;
+        const menor = Math.min(...r), maior = Math.max(...r);
+        return menor < 1 ? menor : maior > 1 ? maior : 1;
+      };
+      (originalAssignments || manifest.originalAssignments || []).forEach(a => {
+        const proj = cleanProjectName(a.projectId);
+        const linha = (balde: 'base' | 'comp' | 'prof', pedido: number) => {
+          const r = razaoDe(`${proj}__${a.targetYearKey}__${balde}`);
+          return { pedido, expedido: pedido > 0 && r !== null ? Math.round(pedido * (Number.isFinite(r) ? r : 0)) : 0 };
+        };
+        const b = linha('base', a.baseQuantity || 0), c = linha('comp', a.complementQuantity || 0), t = linha('prof', a.teacherQuantity || 0);
+        if (!b.pedido && !c.pedido && !t.pedido) return;
+        let ano = a.targetYearKey;
+        try { ano = parseSchoolYear(a.targetYearKey).label; } catch { /* mantém a chave */ }
+        const reasons: string[] = [];
+        if (b.pedido !== b.expedido) reasons.push(`Base: pedido ${b.pedido}, expedido ${b.expedido}`);
+        if (c.pedido !== c.expedido) reasons.push(`Complementar: pedido ${c.pedido}, expedido ${c.expedido}`);
+        if (t.pedido !== t.expedido) reasons.push(`Professor: pedido ${t.pedido}, expedido ${t.expedido}`);
+        projectAudits.push({
+          projectName: proj, year: ano,
+          baseRequested: b.pedido, baseShipped: b.expedido,
+          compRequested: c.pedido, compShipped: c.expedido,
+          profRequested: t.pedido, profShipped: t.expedido,
+          status: reasons.length ? 'REPROVADO' : 'APROVADO', reasons
+        });
+      });
+      projectAudits.sort((x, y) => `${x.year}|${x.projectName}`.localeCompare(`${y.year}|${y.projectName}`));
+    }
+
     todasAsChaves.forEach(key => {
       const esperado = expectedKeyCounts[key] || 0;
       const expedido = shippedKeyCounts[key] || 0;
@@ -2207,7 +2209,7 @@ export function auditManifest(
   manifest.volumes.forEach(vol => {
     vol.items.forEach(it => {
       if (it.product?.embalagemAConfirmar) {
-        semEmbalagemConfirmada.add(cleanProjectName(it.product.name));
+        semEmbalagemConfirmada.add(nomeDoProjetoParaOperador(it.product));
       }
     });
   });
@@ -2223,15 +2225,23 @@ export function auditManifest(
   const semPesoConfirmado = new Set<string>();
   manifest.volumes.forEach(vol => {
     vol.items.forEach(it => {
-      if (it.product?.pesoAConfirmar) semPesoConfirmado.add(cleanProjectName(it.product.name));
+      if (it.product?.pesoAConfirmar) semPesoConfirmado.add(nomeDoProjetoParaOperador(it.product));
     });
   });
   if (semPesoConfirmado.size > 0) {
     warnings.push(
       `PESO A CONFIRMAR: ${Array.from(semPesoConfirmado).sort().join(', ')}. ` +
-      `O produto entrou com peso simbólico (1 kg por caixa) — o peso da carga não é o real até o cadastro ser corrigido.`
+      `O peso cadastrado é provisório (simbólico, ou emprestado de outro produto da mesma embalagem) — o peso da carga não é o real até o cadastro ser corrigido.`
     );
   }
+
+  // Espaguete/tubo/plástica não têm teto no motor (a coletiva tem 18 kg). Embalagem
+  // única de espaguete pode passar disso com muitos kits: avisa para a expedição olhar.
+  manifest.volumes.forEach(vol => {
+    if (tipoCanonico(vol.type) === 'SPAGHETTI' && vol.totalWeight > PESO_MAXIMO_KG) {
+      warnings.push(`Volume ${vol.volumeNumber}: embalagem de espaguete com ${vol.totalWeight.toFixed(3)} kg (acima de ${PESO_MAXIMO_KG} kg) — confirme com a expedição se uma pessoa a carrega.`);
+    }
+  });
 
   const headingVal = validateVolumeHeadings(manifest);
   if (!headingVal.valid) {
@@ -2252,6 +2262,7 @@ export function auditManifest(
     const cyclesInVol = new Set<string>();
 
     vol.items.forEach((item) => {
+      if (ehSemSerie(item.product)) return;   // o suporte não tem série
       const yKey = item.targetYearKey || (item.product?.year ? parseSchoolYear(item.product.year).key : parseSchoolYear(vol.year).key);
       if (yKey) {
         yearKeysInVol.add(yKey);
@@ -2384,7 +2395,23 @@ export function dividirPorDestino(
   const deAluno: Volume[] = [];
   const deProfessor: Volume[] = [];
 
-  for (const v of manifest.volumes) {
+  const volumesParaDividir: Volume[] = manifest.volumes.flatMap(v => {
+    if (v.type !== EXTERNAL_PACKAGES.SPAGHETTI.label || destinosDoVolume(v).size < 2) return [v];
+    // Duas remessas = duas embalagens: cada uma com os seus espaguetes e a sua medida.
+    return (['Aluno', 'Professor'] as const).map(dest => {
+      const itens = v.items.filter(i => (i.destination || v.category) === dest).map(i => ({ ...i }));
+      const copia: Volume = {
+        ...v,
+        items: itens,
+        category: dest,
+        totalWeight: Number(itens.reduce((s, i) => s + (i.totalWeight || 0), 0).toFixed(3))
+      };
+      copia.dimensions = dimensaoDaEmbalagemDeEspaguete(totalDeEspaguetesDoVolume(copia));
+      return copia;
+    });
+  });
+
+  for (const v of volumesParaDividir) {
     const destinos = destinosDoVolume(v);
     if (destinos.size > 1) {
       problemas.push(
@@ -2398,11 +2425,16 @@ export function dividirPorDestino(
 
   const esperados = manifest.expectedPhysicalItems || [];
   const assignments = manifest.originalAssignments || [];
+  // Cada metade se confere contra a SUA parte do pedido: o kit de professor não
+  // pode aparecer como "pedido e não expedido" no romaneio do aluno.
+  const doPedido = (remessa: 'Aluno' | 'Professor') => assignments.map(a => remessa === 'Professor'
+    ? { ...a, baseQuantity: 0, complementQuantity: 0 }
+    : { ...a, teacherQuantity: 0 });
 
   const montar = (volumes: Volume[], remessa: 'Aluno' | 'Professor'): Manifest => {
     const m = buildManifestFromVolumes(
       volumes.map(v => ({ ...v, items: v.items.map(i => ({ ...i })) })),
-      assignments,
+      doPedido(remessa),
       esperados.filter(i => i.destination === remessa),
       manifest.schoolName,
       manifest.date,
@@ -2410,6 +2442,14 @@ export function dividirPorDestino(
       opcoes
     );
     m.remessa = remessa;
+    // O erro do PEDIDO (quantidade inconsistente, série ilegível) nasce no
+    // generateManifest; a auditoria refeita da metade não o conhece. Volta aqui.
+    const doPedidoErros = manifest.problemasDoPedido ?? [];
+    if (doPedidoErros.length > 0 && m.audit) {
+      m.audit.errors.push(...doPedidoErros);
+      m.audit.status = 'REPROVADO';
+    }
+    m.problemasDoPedido = doPedidoErros;
     return m;
   };
 
@@ -2430,5 +2470,5 @@ export function dividirPorDestino(
 export const LINHAS_EM_DUAS_REMESSAS = new Set(['1']);
 
 export function saiEmDuasRemessas(linha: string | undefined): boolean {
-  return LINHAS_EM_DUAS_REMESSAS.has((linha || '').replace(/\D/g, ''));
+  return LINHAS_EM_DUAS_REMESSAS.has(((linha || '').match(/\d+/) || [''])[0]);
 }

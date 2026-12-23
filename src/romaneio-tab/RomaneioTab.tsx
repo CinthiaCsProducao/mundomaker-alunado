@@ -4,8 +4,9 @@
  * Mudança aqui some na próxima geração. Mude lá e gere de novo.
  */
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import App, { RomaneioFechado, PedidoInicial } from './App';
+import App, { type RomaneioFechado } from './App';
 import { definirRaizDoTema, temaSalvo } from './lib/tema';
+import type { PedidoInicial } from './lib/pedidoInicial';
 import './romaneio-tab.css';
 
 /**
@@ -17,7 +18,11 @@ import './romaneio-tab.css';
  * (100vh); dentro de um painel com cabeçalho, passe o que sobra, por exemplo
  * `altura="calc(100vh - 64px)"`.
  */
-export default function RomaneioTab({ altura = '100vh', onFecharRomaneio, pedidoInicial }: { altura?: string; onFecharRomaneio?: (dados: RomaneioFechado) => Promise<void> | void; pedidoInicial?: PedidoInicial }) {
+export default function RomaneioTab({ altura = '100vh', onFecharRomaneio, pedidoInicial }: {
+  altura?: string;
+  onFecharRomaneio?: (dados: RomaneioFechado) => Promise<void> | void;
+  pedidoInicial?: PedidoInicial;
+}) {
   const caixa = useRef<HTMLDivElement>(null);
   // Lido UMA vez, no primeiro render: a aba já nasce no tema certo, sem piscar.
   const [temaInicial] = useState(temaSalvo);

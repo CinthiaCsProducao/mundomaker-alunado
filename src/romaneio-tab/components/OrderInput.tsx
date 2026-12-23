@@ -7,20 +7,15 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Product, OrderItem } from '../types';
 import { products as defaultProducts } from '../data/products';
 import { agruparProjetos, nomeBaseProjeto } from '../lib/projectGroups';
-import { generateManifest } from '../lib/packaging';
+import { generateManifest, saiEmDuasRemessas } from '../lib/packaging';
+import { lerScript, resolverPedido, SCRIPT_DE_EXEMPLO } from '../lib/pedidoScript';
+import { gerarLote, RelatorioDaEscola } from '../lib/lote';
+import { numeroDaLinha } from '../lib/formatoRomaneio';
 import { BotaoTema } from './BotaoTema';
-import { parseSchoolYear } from '../lib/schoolYears';
-
-/** [MODIFICADO NO MUNDO MAKER] Pedido que chega pronto do Inspiramaker. */
-export type PedidoInicial = {
-  chave: string;               // muda a cada envio; é o que faz o pedido ser aplicado de novo
-  escola: string;
-  linha?: string;
-  itens: Array<{ serie: string; projeto: string; base: number; comp: number; prof: number; introdutorio?: boolean }>;
-};
+import { preencherPedido, PedidoInicial } from '../lib/pedidoInicial';
 
 interface OrderInputProps {
-  onGenerate: (items: OrderItem[], schoolName: string, linha?: string) => void;
+  onGenerate: (items: OrderItem[], schoolName: string, linha?: string, separar?: boolean, catalogo?: Product[]) => void;
   pedidoInicial?: PedidoInicial;
 }
 
@@ -105,6 +100,8 @@ const etiquetaEmbalagem = (p: Product): { texto: string; cor: string; borda: str
     case 'Espaguete': return { texto: 'ESPAGUETE', cor: 'var(--color-pkg-espaguete)', borda: 'var(--color-pkg-espaguete-line)' };
     case 'Caixa Plástica': return { texto: 'PLÁSTICA', cor: 'var(--color-pkg-plastica)', borda: 'var(--color-pkg-plastica-line)' };
     case 'Saco': return { texto: 'EMBALAGEM', cor: 'var(--color-saco)', borda: 'var(--color-pkg-saco-line)' };
+    case 'Maleta': return { texto: 'MALETA', cor: 'var(--color-pkg-neutro)', borda: 'var(--color-pkg-neutro-line)' };
+    case 'Envelope': return { texto: 'ENVELOPE', cor: 'var(--color-pkg-neutro)', borda: 'var(--color-pkg-neutro-line)' };
     case 'Inspiramaker 5cm': return { texto: '5CM', cor: 'var(--color-pkg-neutro)', borda: 'var(--color-pkg-neutro-line)' };
     default: return { texto: '10CM', cor: 'var(--color-pkg-neutro)', borda: 'var(--color-pkg-neutro-line)' };
   }
@@ -124,6 +121,8 @@ const unidades = (p: Product) => {
   if (p.packagingType === 'Saco') return 2;
   if (p.packagingType === 'Inspiramaker 5cm') return 1;
   if (p.packagingType === 'Inspiramaker 10cm') return 2;
+  if (p.maletasPorColetiva) return 12 / p.maletasPorColetiva; // maleta: a coletiva é a embalagem
+  if (p.packagingType === 'Envelope') return 2; // uma camada inteira: a vaga de uma caixa de 10 cm
   return 0; // tubo, plástica e espaguete não dividem coletiva
 };
 
@@ -208,9 +207,10 @@ interface LinhaProps {
   onQtd: (id: string, valor: number, professor?: boolean) => void;
   onSerie: (projeto: Projeto, serie: string) => void;
   onEditar: (p: Product) => void;
+  onDuplicar: (projeto: Projeto) => void;
 }
 
-const Linha = React.memo<LinhaProps>(({ projeto, series, qBase, qComp, qProf, onQtd, onSerie, onEditar }) => {
+const Linha = React.memo<LinhaProps>(({ projeto, series, qBase, qComp, qProf, onQtd, onSerie, onEditar, onDuplicar }) => {
   const { base, comp, nome, serie } = projeto;
   const principal = base?.caixas[0] || comp?.caixas[0];
   if (!principal) return null;
@@ -334,6 +334,8 @@ const Linha = React.memo<LinhaProps>(({ projeto, series, qBase, qComp, qProf, on
           }}>
           {series.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
+        <button type="button" title="Duplicar este projeto para outra série (ex.: o Cola quente pedido em várias séries)" aria-label="Duplicar para outra série" onClick={() => onDuplicar(projeto)}
+          style={{ width: 24, height: 24, border: 'none', background: 'transparent', color: 'var(--color-c-faint)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, flexShrink: 0, fontSize: 15, lineHeight: 1 }}>⧉</button>
         {principal.id.startsWith('custom-') && (
           <button type="button" title="Editar" onClick={() => onEditar(principal)}
             style={{ width: 24, height: 24, border: 'none', background: 'transparent', color: 'var(--color-c-faint)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, flexShrink: 0 }}>
@@ -348,11 +350,14 @@ Linha.displayName = 'Linha';
 
 
 export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicial }) => {
+  const [naoEncontrados, setNaoEncontrados] = useState<string[]>([]);
   const [schoolName, setSchoolName] = useState('');
   const [linha, setLinha] = useState('Linha 3');
+  // Linha 1: o padrão é UM romaneio, aluno e professor juntos. Só as escolas que a
+  // casa manda em dois envios (Arqui, Master, Marília...) marcam esta caixinha.
+  const [separar, setSeparar] = useState(false);
   const [sugestoes, setSugestoes] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [avisoPre, setAvisoPre] = useState<string | null>(null);
   const caixaEscola = useRef<HTMLDivElement>(null);
 
   const [quantities, setQuantities] = useState<Record<string, number>>({});
@@ -362,6 +367,12 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
   const [serieFiltro, setSerieFiltro] = useState<string | null>(null);
 
   const [customProducts, setCustomProducts] = useState<Product[]>([]);
+  const [scAberto, setScAberto] = useState(false);
+  const [scTexto, setScTexto] = useState('');
+  const [scOcupado, setScOcupado] = useState(false);
+  const [scErro, setScErro] = useState<string[]>([]);
+  const [scAvisos, setScAvisos] = useState<string[]>([]);
+  const [scRelatorio, setScRelatorio] = useState<RelatorioDaEscola[] | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editando, setEditando] = useState<Product | null>(null);
   const [duplicando, setDuplicando] = useState<{ chave: string; nome: string } | null>(null);
@@ -412,6 +423,8 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
   }, [customProducts]);
 
   const grupos = useMemo<Grupos>(() => agruparProjetos(allProducts), [allProducts]);
+  /** Só quando a tela editou/criou produto: o motor passa a usar o catálogo da tela. */
+  const catalogoEditado = customProducts.length > 0 ? allProducts : undefined;
 
   const escolas = useMemo(
     () => Array.from(new Set([...SCHOOLS, ...customSchools])).sort((a, b) => a.localeCompare(b)),
@@ -482,56 +495,6 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
     return Object.entries(saida).sort(([a], [b]) => ordemSerie(a) - ordemSerie(b));
   }, [projetos, busca, serieFiltro]);
 
-  /**
-   * [MODIFICADO NO MUNDO MAKER] Pré-preenchimento vindo do Inspiramaker.
-   * Casa cada linha pelo nome do projeto (sem acento nem maiúscula) e pela série.
-   * O que não casa vai para o aviso; o resto o usuário edita como sempre.
-   */
-  const aplicadoRef = useRef<string>('');
-  useEffect(() => {
-    if (!pedidoInicial || aplicadoRef.current === pedidoInicial.chave) return;
-    aplicadoRef.current = pedidoInicial.chave;
-    const norm = (t: string) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\b1\b/g, 'primeiro').replace(/\s+/g, ' ').trim();
-    const chaveSerie = (t: string) => { try { return parseSchoolYear(t).key; } catch { return norm(t); } };
-    const q: Record<string, number> = {};
-    const t: Record<string, number> = {};
-    const cy: Record<string, string> = {};
-    const faltou: string[] = [];
-
-    pedidoInicial.itens.forEach(it => {
-      if (!(it.base > 0 || it.comp > 0 || it.prof > 0)) return;
-      const nomeAlvo = norm(it.projeto);
-      if (!nomeAlvo) { faltou.push(`${it.serie}: sem projeto definido`); return; }
-      const alvoSerie = chaveSerie(it.serie);
-      const porNome = projetos.filter(p => norm(p.nome) === nomeAlvo || norm(p.nome).includes(nomeAlvo) || nomeAlvo.includes(norm(p.nome)));
-      const exato = porNome.filter(p => norm(p.nome) === nomeAlvo);
-      const base0 = exato.length > 0 ? exato : porNome;
-      // [MODIFICADO NO MUNDO MAKER] Introdutório procura primeiro o projeto introdutório do catálogo; o regular, o não introdutório
-      const ehIntro = (p: Projeto) => !!p.base?.caixas[0].introdutorio;
-      const preferidos = base0.filter(p => ehIntro(p) === !!it.introdutorio);
-      const lista = preferidos.length > 0 ? preferidos : base0;
-      const proj = lista.find(p => chaveSerie(p.serie) === alvoSerie) || lista[0];
-      if (!proj || !(proj.base || proj.comp)) { faltou.push(`${it.projeto} (${it.serie})`); return; }
-      const idBase = proj.base?.caixas[0].id;
-      const idComp = proj.comp?.caixas[0].id;
-      if (idBase && it.base > 0) q[idBase] = (q[idBase] || 0) + it.base;
-      if (idComp && it.comp > 0) q[idComp] = (q[idComp] || 0) + it.comp;
-      if (idBase && it.prof > 0) t[idBase] = (t[idBase] || 0) + it.prof;
-      if (chaveSerie(proj.serie) !== alvoSerie) {
-        const destino = nomesSeries.find(n => chaveSerie(n) === alvoSerie);
-        if (destino) [idBase, idComp].forEach(id => { if (id) cy[id] = destino; });
-      }
-    });
-
-    setSchoolName(pedidoInicial.escola);
-    if (pedidoInicial.linha) setLinha(pedidoInicial.linha);
-    setQuantities(q); setTeacherQuantities(t); setCustomYears(cy);
-    setError(null);
-    setAvisoPre(faltou.length > 0
-      ? `Pré-preenchido do Inspiramaker. Não achei no catálogo: ${faltou.join('; ')}. Marque esses à mão.`
-      : 'Pré-preenchido do Inspiramaker. Confira e ajuste se precisar.');
-  }, [pedidoInicial, projetos, nomesSeries]);
-
   /* Um professor entra sozinho quando o projeto passa de uma caixa de aluno. */
   const anteriores = useRef<Record<string, number>>({});
   useEffect(() => {
@@ -554,11 +517,27 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
       const agoraComp = compId ? (quantities[compId] || 0) : 0;
       const entrou = (agoraBase > 1 && antesBase <= 1) || (!!compId && agoraComp > 1 && antesComp <= 1);
       if (entrou && !(proximo[baseId] > 0)) { proximo[baseId] = 1; mudou = true; }
-      // [MODIFICADO NO MUNDO MAKER] Zerar os alunos não apaga mais o professor: a quantidade de professor só muda à mão.
     });
     if (mudou) setTeacherQuantities(proximo);
     anteriores.current = { ...quantities };
   }, [quantities, grupos]);
+
+  /*
+    Pedido que chega de fora. A dependência é o CONTEÚDO, não o objeto: quem chama costuma
+    criar um objeto novo a cada render, e isso apagaria o que a pessoa já completou.
+    Declarado depois do professor automático, e gravando `anteriores`, para ele não
+    acrescentar professor que o pedido não trouxe.
+  */
+  const chavePedido = pedidoInicial?.chave ?? '';
+  useEffect(() => {
+    if (!pedidoInicial) return;
+    const r = preencherPedido(pedidoInicial, allProducts);
+    anteriores.current = { ...r.quantities };
+    setQuantities(r.quantities); setTeacherQuantities(r.teacher); setCustomYears(r.anos);
+    setSchoolName(pedidoInicial.escola);
+    if (pedidoInicial.linha) setLinha(`Linha ${numeroDaLinha(pedidoInicial.linha)}`);
+    setNaoEncontrados(r.naoEncontrados);
+  }, [chavePedido]);
 
   /**
    * Monta as linhas do pedido. Uma função só, usada pela prévia E pela geração.
@@ -611,7 +590,7 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
     const itens = montarItens();
     if (itens.length === 0) return null;
     try {
-      const m = generateManifest(itens, schoolName || 'Prévia', '01/01/2000', linha.replace(/\D/g, '') || '3');
+      const m = generateManifest(itens, schoolName || 'Prévia', '01/01/2000', numeroDaLinha(linha), catalogoEditado ? { catalogo: catalogoEditado } : {});
       return {
         erro: null as string | null,
         volumes: m.summary.totalVolumes,
@@ -636,7 +615,7 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
     } catch (e) {
       return { erro: e instanceof Error ? e.message : 'Falha ao calcular a prévia' } as any;
     }
-  }, [montarItens, schoolName, linha]);
+  }, [montarItens, schoolName, linha, catalogoEditado]);
 
   /** Só as embalagens presentes na carga, na ordem em que aparecem no painel. */
   const legenda = useMemo<Array<[string, string]>>(() => {
@@ -719,9 +698,64 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
       if (ehNomeDeEscola(nome) && !escolas.includes(nome)) {
         salvarEscolas([...customSchools, nome]);
       }
-      onGenerate(itens, schoolName, linha);
+      onGenerate(itens, schoolName, linha, separar, catalogoEditado);
     } catch (err: any) {
       setError(`Erro ao gerar o romaneio: ${err?.message || err}`);
+    }
+  };
+
+  /** Carrega a 1ª escola do script nos campos da tela. Nada é descartado calado. */
+  const carregarScriptNoFormulario = () => {
+    setScErro([]); setScAvisos([]); setScRelatorio(null);
+    try {
+      const pedidos = lerScript(scTexto);
+      if (pedidos.length === 0) throw new Error('Nenhuma escola encontrada.');
+      const p = pedidos[0];
+      const res = resolverPedido(p, allProducts);
+      const q: Record<string, number> = {}, t: Record<string, number> = {}, anos: Record<string, string> = {};
+      res.alvos.forEach(a => {
+        if (a.item.base > 0 && a.baseId) q[a.baseId] = (q[a.baseId] || 0) + a.item.base;
+        if (a.item.comp > 0 && a.compId) q[a.compId] = (q[a.compId] || 0) + a.item.comp;
+        if (a.item.prof > 0 && a.baseId) t[a.baseId] = (t[a.baseId] || 0) + a.item.prof;
+        if (a.serieDestino !== a.serieDoCatalogo && a.serieDoCatalogo) {
+          [a.baseId, a.compId].forEach(id => { if (id) anos[id] = a.serieDestino; });
+        }
+      });
+      // As quantidades carregadas valem como "estado anterior": senão o professor
+      // automático (base > 1) acrescentaria kits que o script não pediu.
+      anteriores.current = { ...q };
+      setQuantities(q); setTeacherQuantities(t); setCustomYears(anos);
+      setSchoolName(p.escola);
+      setLinha(`Linha ${numeroDaLinha(p.linha)}`);
+      setSeparar(p.separarRemessas);
+      setError(null);
+      setScErro(res.erros);
+      setScAvisos([...res.avisos, ...(pedidos.length > 1 ? [`O script tem ${pedidos.length} escolas; só a 1ª foi carregada. Use "Gerar lote" para todas.`] : [])]);
+      if (res.erros.length === 0 && res.avisos.length === 0 && pedidos.length === 1) setScAberto(false);
+    } catch (e: any) {
+      setScErro([e?.message || String(e)]);
+    }
+  };
+
+  const gerarLoteDoScript = async () => {
+    setScErro([]); setScAvisos([]); setScRelatorio(null); setScOcupado(true);
+    try {
+      const r = await gerarLote(scTexto, catalogoEditado ? { catalogo: catalogoEditado } : {});
+      setScRelatorio(r.relatorio);
+      if (!r.zip) { setScErro(['Nenhum arquivo foi gerado. Veja os erros de cada escola abaixo.']); return; }
+      const hoje = new Date();
+      const dois = (n: number) => String(n).padStart(2, '0');
+      const blob = new Blob([r.zip as BlobPart], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Romaneios_Lote_${dois(hoje.getDate())}-${dois(hoje.getMonth() + 1)}-${hoje.getFullYear()}.zip`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e: any) {
+      setScErro([e?.message || String(e)]);
+    } finally {
+      setScOcupado(false);
     }
   };
 
@@ -765,6 +799,13 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
   // sumir com metade da ferramenta é pior.
   return (
     <div style={{ height: 'var(--romaneio-altura, 100vh)', overflowX: 'auto', overflowY: 'hidden', background: 'var(--color-c-base)', color: 'var(--color-c-text)', fontFamily: 'var(--font-app)', display: 'flex' }}>
+      {naoEncontrados.length > 0 && (
+        <div role="alert" style={{ position: 'fixed', right: 16, bottom: 16, zIndex: 50, maxWidth: 420, maxHeight: '40vh', overflow: 'auto', padding: '12px 14px', borderRadius: 10, fontSize: 12, background: 'var(--color-prof-soft)', border: '1px solid var(--color-prof-deep)', color: 'var(--color-prof)' }}>
+          <strong>{naoEncontrados.length} item(ns) do pedido não entraram. Preencha à mão:</strong>
+          <ul style={{ margin: '6px 0', paddingLeft: 18 }}>{naoEncontrados.map((n, k) => <li key={k}>{n}</li>)}</ul>
+          <button type="button" onClick={() => setNaoEncontrados([])} style={{ textDecoration: 'underline', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}>Já conferi</button>
+        </div>
+      )}
 
       {/* Trilho de séries */}
       {/*
@@ -884,17 +925,16 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
             style={{ display: 'flex', alignItems: 'center', gap: 6, height: 32, padding: '0 12px', background: 'transparent', border: '1px solid var(--color-c-line-2)', color: 'var(--color-c-dim)', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--font-app)', flexShrink: 0 }}>
             <Ico.mais width={14} height={14} /> Novo projeto
           </button>
+          <button type="button" onClick={() => { setScErro([]); setScAvisos([]); setScAberto(true); }}
+            title="Importar pedido ou gerar vários romaneios de uma vez (.zip), por JSON ou CSV"
+            style={{ display: 'flex', alignItems: 'center', gap: 6, height: 32, padding: '0 12px', background: 'transparent', border: '1px solid var(--color-c-line-2)', color: 'var(--color-c-dim)', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--font-app)', flexShrink: 0 }}>
+            Script / Lote
+          </button>
           {totais.projetos > 0 && (
             <button type="button" onClick={limparTudo}
               style={{ height: 32, padding: '0 12px', background: 'transparent', border: '1px solid var(--color-c-line)', color: 'var(--color-c-faint)', fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--font-app)', flexShrink: 0 }}>Limpar</button>
           )}
         </header>
-
-        {avisoPre && !error && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '11px 18px', borderBottom: '1px solid var(--color-c-line)', color: 'var(--color-brand-green-deep)', fontSize: 13 }}>
-            {avisoPre}
-          </div>
-        )}
 
         {error && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '11px 18px', background: 'var(--color-danger-deep)', borderBottom: '1px solid #5C1F22', color: '#FFB3B6', fontSize: 13 }}>
@@ -942,6 +982,7 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
                     key={p.id} projeto={p} series={nomesSeries}
                     qBase={q.base} qComp={q.comp} qProf={q.prof}
                     onQtd={setQtd} onSerie={trocarSerie} onEditar={abrirEditar}
+                    onDuplicar={p => { const c = Object.keys(grupos).find(k => grupos[k].some(x => x.id === (p.base?.caixas[0].id || p.comp?.caixas[0].id))); if (c) { setDuplicando({ chave: c, nome: p.nome }); setDuplicarPara(nomesSeries.find(n => n !== p.serie) || ''); } }}
                   />
                 );
               })}
@@ -1089,6 +1130,12 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
               {totais.series} séries nesta carga
             </span>
           )}
+          {saiEmDuasRemessas(linha) && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--color-c-dim)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={separar} onChange={e => setSeparar(e.target.checked)} aria-label="Separar professor e aluno" />
+              Separar professor e aluno em dois romaneios
+            </label>
+          )}
           <button type="button" onClick={gerar} disabled={totais.projetos === 0}
             style={{
               height: 50, width: '100%', borderRadius: 12, cursor: totais.projetos === 0 ? 'not-allowed' : 'pointer',
@@ -1104,6 +1151,50 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
           </button>
         </div>
       </aside>
+
+      {scAberto && (
+        <Modal titulo="Script / Lote (JSON ou CSV)" onFechar={() => setScAberto(false)} largura={720}>
+          <p style={{ margin: '0 0 10px', fontSize: 12.5, color: 'var(--color-c-faint)', lineHeight: 1.5 }}>
+            Cole um JSON (uma ou várias escolas) ou uma tabela CSV/TSV com as colunas
+            Escola; Linha; Projeto; Série; Base; Complementar; Professor. <strong>Base é o número de KITS</strong>,
+            não de alunos. O nome do projeto tem de ser o do catálogo.
+          </p>
+          <textarea value={scTexto} onChange={e => setScTexto(e.target.value)} rows={11} spellCheck={false}
+            placeholder='[{"escola":"Colégio X","linha":"Linha 1","itens":[{"projeto":"Nossa Água","serie":"5º Ano","base":5,"comp":1,"prof":1}]}]'
+            style={{ width: '100%', boxSizing: 'border-box', background: 'var(--color-c-void)', border: '1px solid var(--color-c-line-2)', padding: '10px 11px', fontSize: 12, color: 'var(--color-c-text)', outline: 'none', fontFamily: 'monospace', resize: 'vertical' }} />
+          {scErro.length > 0 && (
+            <div role="alert" style={{ marginTop: 8, padding: '8px 10px', fontSize: 12, border: '1px solid var(--color-danger)', color: 'var(--color-danger)' }}>
+              {scErro.map((e, i) => <div key={i}>• {e}</div>)}
+            </div>
+          )}
+          {scAvisos.length > 0 && (
+            <div style={{ marginTop: 8, padding: '8px 10px', fontSize: 12, border: '1px solid var(--color-prof)', color: 'var(--color-prof)' }}>
+              {scAvisos.map((e, i) => <div key={i}>• {e}</div>)}
+            </div>
+          )}
+          {scRelatorio && (
+            <div style={{ marginTop: 10, maxHeight: 190, overflowY: 'auto', border: '1px solid var(--color-c-line-2)', padding: 8, fontSize: 11.5 }}>
+              {scRelatorio.map((r, i) => (
+                <div key={i} style={{ padding: '4px 0', borderBottom: '1px solid var(--color-c-line)' }}>
+                  <strong style={{ color: r.status === 'APROVADO' ? 'var(--color-brand-green-deep)' : r.status === 'ATENÇÃO' ? 'var(--color-prof)' : 'var(--color-danger)' }}>[{r.status}] </strong>
+                  {r.escola} — {r.volumes} vol · {r.peso.toFixed(3)} kg
+                  {r.erros.map((e, j) => <div key={j} style={{ color: 'var(--color-danger)', fontSize: 11 }}>{e}</div>)}
+                  {r.status !== 'ERRO' && r.avisos.slice(0, 3).map((e, j) => <div key={'a' + j} style={{ color: 'var(--color-c-faint)', fontSize: 11 }}>{e}</div>)}
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14, justifyContent: 'space-between' }}>
+            <button type="button" onClick={() => { setScTexto(SCRIPT_DE_EXEMPLO); setScErro([]); setScAvisos([]); setScRelatorio(null); }} style={btnSec}>Inserir exemplo</button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" disabled={scOcupado || !scTexto.trim()} onClick={carregarScriptNoFormulario} style={btnSec}>Carregar 1ª escola no formulário</button>
+              <button type="button" disabled={scOcupado || !scTexto.trim()} onClick={gerarLoteDoScript} style={btnPri}>
+                {scOcupado ? 'Gerando lote…' : 'Gerar lote (.zip)'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {showAddModal && (
         <Modal titulo="Novo projeto" onFechar={() => setShowAddModal(false)}>
@@ -1132,7 +1223,7 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
             <div>
               <label style={{ ...rotulo, display: 'block', marginBottom: 6 }}>EMBALAGEM</label>
               <select value={novo.packagingType} onChange={e => setNovo({ ...novo, packagingType: e.target.value as any })} style={campoModal}>
-                <option>Inspiramaker 10cm</option><option>Inspiramaker 5cm</option>
+                <option>Inspiramaker 10cm</option><option>Inspiramaker 5cm</option><option>Envelope</option><option>Maleta</option>
                 <option>Caixa Tubo</option><option>Caixa Plástica</option><option>Espaguete</option><option>Saco</option>
               </select>
             </div>
@@ -1148,6 +1239,21 @@ export const OrderInput: React.FC<OrderInputProps> = ({ onGenerate, pedidoInicia
           <div style={{ display: 'flex', gap: 8, marginTop: 18, justifyContent: 'flex-end' }}>
             <button type="button" onClick={() => setShowAddModal(false)} style={btnSec}>Cancelar</button>
             <button type="button" onClick={salvarNovoProduto} style={btnPri}>Adicionar</button>
+          </div>
+        </Modal>
+      )}
+
+      {duplicando && (
+        <Modal titulo={'Duplicar "' + duplicando.nome + '" para outra série'} onFechar={() => setDuplicando(null)}>
+          <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'var(--color-c-faint)', lineHeight: 1.55 }}>
+            Cria uma cópia do projeto na série escolhida, com as suas próprias quantidades.
+          </p>
+          <select aria-label="Série de destino" value={duplicarPara} onChange={e => setDuplicarPara(e.target.value)} style={campoModal}>
+            {nomesSeries.map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <div style={{ display: 'flex', gap: 8, marginTop: 18, justifyContent: 'flex-end' }}>
+            <button type="button" onClick={() => setDuplicando(null)} style={btnSec}>Cancelar</button>
+            <button type="button" onClick={confirmarDuplicar} style={btnPri}>Duplicar</button>
           </div>
         </Modal>
       )}
@@ -1194,11 +1300,11 @@ const btnSec: React.CSSProperties = {
   color: 'var(--color-c-dim)', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--font-app)'
 };
 
-const Modal: React.FC<{ titulo: string; onFechar: () => void; children: React.ReactNode }> = ({ titulo, onFechar, children }) => (
+const Modal: React.FC<{ titulo: string; onFechar: () => void; children: React.ReactNode; largura?: number }> = ({ titulo, onFechar, children, largura = 520 }) => (
   <div onClick={onFechar}
     style={{ position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(8,11,15,.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
     <div onClick={e => e.stopPropagation()}
-      style={{ background: 'var(--color-c-panel)', border: '1px solid var(--color-c-line-2)', width: '100%', maxWidth: 520 }}>
+      style={{ background: 'var(--color-c-panel)', border: '1px solid var(--color-c-line-2)', width: '100%', maxWidth: largura }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 18px', borderBottom: '1px solid var(--color-c-line)' }}>
         <span style={{ fontSize: 15, fontWeight: 600 }}>{titulo}</span>
         <button type="button" onClick={onFechar} aria-label="Fechar"

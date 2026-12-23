@@ -75,7 +75,7 @@ export const EXTERNAL_PACKAGES: Record<ExternalPackageType, {
   },
   PLASTIC_BOX: {
     label: "Caixa Plástica",
-    dimensions: "200 x 295 x 420 mm",
+    dimensions: "20 x 29,5 x 42 cm",
     countFilter: "Caixa Plástica"
   }
 };
@@ -86,6 +86,8 @@ export type PackagingType =
   | 'Espaguete' 
   | 'Caixa Tubo' 
   | 'Caixa Plástica'
+  | 'Envelope'
+  | 'Maleta'
   | 'Saco';
 
 export type ProductType = 'Base' | 'Complementar';
@@ -97,6 +99,13 @@ export interface Product {
   type: ProductType;
   boxNumber: string;
   packagingType: PackagingType;
+  /**
+   * Como o papel chama quem recebe o material do professor, quando não é
+   * "Professor". Hoje só `"Mediador"`, no Maker Lab Class. Vale para a relação
+   * (`1x Mediador`), a coluna Destino, o título da seção e a marca da remessa.
+   * É dado de catálogo, nunca `if` por projeto. Não muda empacotamento.
+   */
+  professorChamadoDe?: string;
   ratio: string;
   year: string;
   professorOnly?: boolean;
@@ -145,6 +154,34 @@ export interface Product {
    */
   basesPorCaixa?: number;
   /**
+   * A caixa NÃO comporta mais que `basesPorCaixa`: a sobra sempre abre caixa
+   * nova, mesmo sendo 1 (5 -> [4, 1], nunca [5]). Sem a marca vale a regra do
+   * Cola quente, em que a sobra de 1 entra numa caixa que fica com 6. Hoje só o
+   * Suporte de cola quente (4 por caixa Inspira de 10 cm). Ver `caixasDoKit`.
+   */
+  sobraAbreCaixa?: boolean;
+  /**
+   * O item NÃO pertence a série nenhuma — hoje o Suporte de cola quente, que
+   * atende a mesa, não uma turma. O `year` do cadastro só existe porque o campo
+   * é obrigatório. Consequências NO MOTOR, todas pelo campo (nunca `if` por nome):
+   * - não entra na faixa (`year`) do volume nem na ordem por série;
+   * - no material do professor vai SEMPRE na última linha da última coletiva.
+   * O nome impresso sem série é o `nomeNoRomaneio`.
+   */
+  semSerie?: boolean;
+  /**
+   * Texto que o romaneio imprime no lugar do nome com série (tela, CLI e .xlsx),
+   * sem prefixo de série nenhum. Hoje só o suporte: "Suporte de Cola Quente".
+   * O `name` continua o do cadastro, que é o que o pedido e a conferência casam.
+   * Ver `nomeDoProdutoNoRomaneio` em `formatoRomaneio.ts`.
+   */
+  nomeNoRomaneio?: string;
+  /**
+   * Relação impressa tal como está, no lugar de "1x Professor" quando o destino
+   * é o professor (ex.: "1x Mesa", o suporte atende uma mesa).
+   */
+  relacaoFixa?: string;
+  /**
    * Idioma do projeto. Decide como a SÉRIE aparece no documento: um projeto em
    * inglês sai como "8th - Game Designers", um em português como
    * "8º Ano - Enigma" — na mesma carga, porque a escola pode ser bilíngue.
@@ -159,6 +196,19 @@ export interface Product {
    * montagem; não muda empacotamento nenhum.
    */
   programa?: string;
+  /**
+   * MALETA: a embalagem do produto é a própria caixa coletiva. Quantos cabem
+   * em UMA coletiva (Maker Lab Class e Ensino Médio: 10; a casa mediu ~12 e
+   * deixou folga porque o material vai crescer — 17/12/2026). Cada maleta
+   * ocupa 12 ÷ N unidades; as caixas rígidas comuns seguem 5 cm = 1, 10 cm = 2.
+   */
+  maletasPorColetiva?: number;
+  /**
+   * O produto vai em coletiva SÓ DELE: não divide volume com nenhum outro
+   * (nem com outras maletas). Hoje a maleta COMPLEMENTAR do Maker Lab Class,
+   * que em pé não deixa espaço para mais nada (17/12/2026).
+   */
+  volumeIsolado?: boolean;
   /**
    * A embalagem deste produto AINDA NÃO FOI CONFIRMADA pela expedição.
    *
@@ -255,6 +305,10 @@ export interface Manifest {
   };
   originalAssignments?: ProjectAssignment[];
   expectedPhysicalItems?: PhysicalItem[];
+  /** Catálogo editado na tela, quando o motor rodou com ele (ver `OpcoesEmpacotamento.catalogo`). */
+  catalogoUsado?: Product[];
+  /** Erros do PEDIDO (não do empacotamento): sobrevivem à divisão em remessas. */
+  problemasDoPedido?: string[];
   audit?: {
     status: 'APROVADO' | 'REPROVADO';
     volumeAudits: Array<{

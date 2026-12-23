@@ -265,6 +265,22 @@ export function parseSchoolYear(raw: string): SchoolYear {
   throw new Error(`Ano escolar não reconhecido sem ambiguidade: "${raw}"`);
 }
 
+/**
+ * Aviso de série que `parseSchoolYear` aceita mas adivinha. Devolve o motivo ou
+ * `null` quando a leitura é segura. "Fundamental 2", "EF2" e "F2" viram 2º Ano
+ * (pega o primeiro número); "Ensino Médio" sem número vira 1º EM; "1º e 2º Ano"
+ * fica só com a primeira. Em pedido real isso é erro de digitação, não palpite.
+ */
+export function avisoDeSerie(raw: string | undefined | null): string | null {
+  const t = (raw || '').trim();
+  if (!t) return null;
+  const l = t.toLowerCase();
+  if (/ e |,|\/|\\/.test(l) && /\d.*\d/.test(l)) return `"${t}" tem mais de uma série; informe uma só`;
+  if (/^(ef|f|fund(amental)?)\s*\d?\s*(i{1,2}|[12])$/i.test(l) && !/\bano\b|º|°|ª/.test(l)) return `"${t}" é ciclo, não série; informe o ano (ex.: 2º Ano)`;
+  if (/m[ée]dio|\bem\b|e\.m/.test(l) && !/\d|primeir|segund|terceir/.test(l)) return `"${t}" não diz qual série do Ensino Médio`;
+  return null;
+}
+
 export function compareSchoolYears(a: string, b: string): number {
   if (a === b) return 0;
   let syA: SchoolYear | null = null;

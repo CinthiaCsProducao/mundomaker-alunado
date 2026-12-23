@@ -5,3 +5,5 @@
  */
 export { default as RomaneioTab } from './RomaneioTab';
 export { default } from './RomaneioTab';
+export type { PedidoInicial } from './lib/pedidoInicial';
+export type { RomaneioFechado } from './App';

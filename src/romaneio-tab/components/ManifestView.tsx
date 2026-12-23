@@ -11,9 +11,9 @@ import { Printer, ArrowLeft, Download, Loader2, FileSpreadsheet, Plus, X, Info, 
 import { LOGO_SVG_RAW } from '../constants/assets';
 import { ICONES_XLSX } from '../data/iconesXlsx';
 import { jsPDF } from 'jspdf';
-import { auditManifest, buildYearHeading, validateVolumeHeadings, sortYears, renumerarVolumes } from '../lib/packaging';
+import { auditManifest, buildYearHeading, validateVolumeHeadings, renumerarVolumes } from '../lib/packaging';
 
-import { formatarRelacao, numeroDaLinha, nomeComSerieDeDestino, formatarQuantidade, anoDaLinhaCurto, categoriaDaCaixa } from '../lib/formatoRomaneio';
+import { nomeComVariante, rotuloDaEmbalagem, linhaUnicaDoEspaguete, tipoCanonico, rotuloDoProfessor, papelDoDestino, formatarRelacao, numeroDaLinha, nomeDoProdutoNoRomaneio, quantidadeNoRomaneio, blocosDoRomaneio, anoDaLinhaCurto, categoriaDaCaixa } from '../lib/formatoRomaneio';
 import { parseSchoolYear } from '../lib/schoolYears';
 import { products as catalogoProdutos } from '../data/products';
 import { limparNomeProjeto, nomeBaseProjeto } from '../lib/projectGroups';
@@ -43,7 +43,7 @@ function trocarProjeto(nomeCompleto: string, novoProjeto: string): string {
 interface ManifestViewProps {
   manifest: Manifest;
   onBack: () => void;
-  /** [MODIFICADO NO MUNDO MAKER] Chamado ao fechar o romaneio, com o documento pronto. */
+  /** Chamado ao fechar o romaneio, com o documento pronto (formato do Facilite: não mudar). */
   onFechar?: (dados: { manifest: Manifest; pdf: Blob; xlsx: Blob }) => Promise<void> | void;
 }
 
@@ -202,9 +202,9 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
             if (item.id === itemId) {
               const updatedItem = { ...item, ...updates };
               if (updates.quantity !== undefined) {
-                updatedItem.totalWeight = updates.quantity * item.product.weight;
+                updatedItem.totalWeight = Number((updates.quantity * item.product.weight * (item.bundleSize || 1)).toFixed(3));
               } else if (updates.product && updates.product.weight !== undefined) {
-                updatedItem.totalWeight = item.quantity * updates.product.weight;
+                updatedItem.totalWeight = Number((item.quantity * updates.product.weight * (item.bundleSize || 1)).toFixed(3));
               } else if (updates.totalWeight !== undefined) {
                 updatedItem.totalWeight = updates.totalWeight;
               }
@@ -293,9 +293,37 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
   const [isGenerating, setIsGenerating] = useState(false);
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait');
 
-  const handlePrint = () => {
+  /*
+    Diálogos DENTRO da tela, não confirm()/alert() do navegador.
+
+    O navegador pode suprimir os diálogos nativos (iframe com sandbox, "não
+    permitir mais mensagens desta página"): confirm() devolve false e alert()
+    não faz nada, então o botão de baixar parecia morto — não baixava e não
+    dizia por quê. Um modal nosso nunca é bloqueado e sempre diz o motivo.
+  */
+  const [dialogo, setDialogo] = useState<null | {
+    titulo: string; linhas: string[]; confirmar?: string; resolver: (ok: boolean) => void;
+  }>(null);
+  const perguntar = (titulo: string, linhas: string[], confirmar = 'Continuar mesmo assim') =>
+    new Promise<boolean>(resolver => setDialogo({ titulo, linhas, confirmar, resolver }));
+  const avisar = (titulo: string, linhas: string[]) =>
+    new Promise<boolean>(resolver => setDialogo({ titulo, linhas, resolver }));
+  const fecharDialogo = (ok: boolean) => { dialogo?.resolver(ok); setDialogo(null); };
+
+  /** Erros da auditoria e dados provisórios pedem confirmação; o resto passa direto. */
+  const confirmarExportacao = async (acao: string): Promise<boolean> => {
+    const criticos = currentAudit.warnings.filter(w => /PESO A CONFIRMAR|EMBALAGEM A CONFIRMAR|SEM PRODUTO NO CATÁLOGO/i.test(w));
+    if (currentAudit.errors.length === 0 && criticos.length === 0) return true;
+    const linhas = [
+      ...(currentAudit.errors.length ? ['Apontamentos da auditoria:', ...currentAudit.errors.map(e => '• ' + e)] : []),
+      ...(criticos.length ? ['Dados provisórios ou pendentes:', ...criticos.map(w => '• ' + w)] : [])
+    ];
+    return perguntar('Atenção — auditoria logística', [...linhas, `Deseja prosseguir com ${acao} mesmo assim?`]);
+  };
+
+  const handlePrint = async () => {
     if (currentAudit.status === 'REPROVADO') {
-      alert(`GERAÇÃO BLOQUEADA PELA AUDITORIA LOGÍSTICA:\n\nO romaneio possui inconformidades logísticas e não pode ser impresso.\n\nErros:\n${currentAudit.errors.map(e => `• ${e}`).join('\n')}`);
+      await avisar('Geração bloqueada pela auditoria logística', ['O romaneio tem inconformidades e não pode ser impresso.', ...currentAudit.errors.map(e => '• ' + e)]);
       return;
     }
     const content = document.getElementById('printable-area');
@@ -305,7 +333,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
     const printWindow = window.open('', '_blank');
     
     if (!printWindow) {
-      alert("O navegador bloqueou a abertura da aba de impressão. Por favor, permita os pop-ups ou use o botão 'Baixar PDF'.");
+      await avisar('Impressão bloqueada pelo navegador', ["O navegador bloqueou a aba de impressão. Permita os pop-ups desta página ou use o botão 'PDF'."]);
       return;
     }
 
@@ -318,7 +346,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Romaneio - ${manifest.schoolName}</title>
+          <title>Romaneio - ${String(manifest.schoolName || '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string))}</title>
           ${styles}
           <style>
             @page { 
@@ -377,11 +405,9 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
     printWindow.document.close();
   };
 
-  const handleDownloadPDF = async (retornarBlob: boolean = false): Promise<Blob | undefined> => {
-    if (!retornarBlob && currentAudit.errors.length > 0) {
-      const proceed = window.confirm(`ATENÇÃO - AUDITORIA LOGÍSTICA:\n\nO romaneio possui os seguintes apontamentos:\n${currentAudit.errors.map(e => `• ${e}`).join('\n')}\n\nDeseja prosseguir com o download do PDF mesmo assim?`);
-      if (!proceed) return;
-    }
+  /** Com `retornarBlob`, não baixa nem pergunta: devolve o PDF para o fechamento. */
+  const handleDownloadPDF = async (retornarBlob = false): Promise<Blob | void> => {
+    if (!retornarBlob && !(await confirmarExportacao('o download do PDF'))) return;
     const element = document.getElementById('printable-area');
     if (!element || isGenerating) return;
     
@@ -487,31 +513,28 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
         }
       }
 
-      if (retornarBlob) return pdf.output('blob') as Blob;
-      pdf.save(`Romaneio_${editableManifest.schoolName}_${editableManifest.date}.pdf`.replace(/\s+/g, '_'));
+      if (retornarBlob) return pdf.output('blob');
+      pdf.save(`Romaneio_${(editableManifest.schoolName || 'Escola').replace(/[^a-zA-Z0-9_\-]/g, '_')}_${(editableManifest.date || 'data').replace(/\//g, '-')}.pdf`);
 
     } catch (err) {
       console.error("PDF generation failed:", err);
-      alert(`Erro ao gerar PDF: ${err instanceof Error ? err.message : String(err)}`);
       if (retornarBlob) throw err;
+      await avisar('Erro ao gerar o PDF', [err instanceof Error ? err.message : String(err)]);
     } finally {
       setIsGenerating(false);
     }
   };
 
-  /**
-   * [MODIFICADO NO MUNDO MAKER] Fecha o romaneio: gera PDF e Excel prontos e
-   * entrega ao sistema de fora (que guarda no histórico).
-   */
+  /** Fecha o romaneio: gera PDF e Excel e entrega ao sistema de fora, que guarda no histórico. */
   const [fechando, setFechando] = useState(false);
   const handleFechar = async () => {
-    if (!onFechar || fechando) return;
-    if (currentAudit.errors.length > 0) {
-      const proceed = window.confirm(`ATENÇÃO - AUDITORIA LOGÍSTICA:\n\nO romaneio possui os seguintes apontamentos:\n${currentAudit.errors.map(e => `• ${e}`).join('\n')}\n\nDeseja fechar o romaneio mesmo assim?`);
-      if (!proceed) return;
-    } else if (!window.confirm('Fechar este romaneio e salvar no histórico?')) {
-      return;
-    }
+    if (!onFechar || fechando || isGenerating) return;
+    const erros = currentAudit.errors;
+    // Modal próprio: `confirm()` é suprimido em iframe e o botão parece morto.
+    const ok = erros.length > 0
+      ? await perguntar('Atenção — auditoria logística', ['O romaneio possui os seguintes apontamentos:', ...erros.map(e => '• ' + e), 'Deseja fechar o romaneio mesmo assim?'])
+      : await perguntar('Fechar romaneio', ['Fechar este romaneio e salvar no histórico?'], 'Fechar e salvar');
+    if (!ok) return;
     setFechando(true);
     try {
       const pdf = await handleDownloadPDF(true);
@@ -523,83 +546,10 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
       await onFechar({ manifest: editableManifest, pdf, xlsx });
     } catch (e: any) {
       console.error(e);
-      alert('Erro ao fechar o romaneio: ' + (e?.message || e));
+      await avisar('Erro ao fechar o romaneio', [e?.message || String(e)]);
     } finally {
       setFechando(false);
     }
-  };
-
-  // Group volumes by category and then by year
-  const groupedVolumes = React.useMemo(() => {
-    const categories: Record<string, Record<string, Volume[]>> = {
-      'Aluno': {},
-      'Professor': {}
-    };
-
-    /*
-      Puro de propósito: agrupa sobre CÓPIAS e não escreve no estado.
-
-      Antes havia um `vol.year = heading` aqui dentro — mutação do objeto de
-      estado durante a memoização. Funcionava porque ninguém reparava, mas é o
-      tipo de coisa que o React pode reexecutar, descartar ou reordenar, e o
-      efeito colateral vaza para fora do render. Como quem lê a série é sempre
-      este agrupamento (o documento em tela e o .xlsx passam pelos dois pelo
-      mesmo caminho), a cópia com o rótulo certo basta.
-    */
-    editableManifest.volumes.forEach(vol => {
-      // Respeita o rótulo escrito à mão. Sem isto, a série digitada na edição
-      // ("8th grade") era desfeita no render seguinte.
-      const heading = vol.yearManual && vol.year ? vol.year : buildYearHeading(vol);
-      const cat = vol.category || 'Aluno';
-      if (!categories[cat][heading]) {
-        categories[cat][heading] = [];
-      }
-      categories[cat][heading].push(vol.year === heading ? vol : { ...vol, year: heading });
-    });
-
-    return categories;
-  }, [editableManifest.volumes]);
-
-  const sortYears = (a: string, b: string) => {
-    if (a === b) return 0;
-    
-    const isMixed = (yearStr: string) => yearStr.includes(' e ') || yearStr.includes(',');
-    
-    const mixedA = isMixed(a);
-    const mixedB = isMixed(b);
-    
-    const getSingleRank = (yearStr: string) => {
-      const str = yearStr.toLowerCase().trim();
-      if (str.includes('infantil') || str.includes('e.i') || str.includes('ei')) return 0;
-      
-      const match = str.match(/(\d+)/);
-      const num = match ? parseInt(match[1]) : 0;
-      
-      if (str.includes('e.m') || str.includes('em') || str.includes('médio')) {
-          return 100 + num;
-      }
-      if (str.includes('ano') || str.includes('série')) {
-          return num;
-      }
-      return 50 + num; 
-    };
-
-    const getRank = (yearStr: string) => {
-      const parts = yearStr.split(/\s+e\s+|,/);
-      return Math.min(...parts.map(p => getSingleRank(p)));
-    };
-    
-    const rankA = getRank(a);
-    const rankB = getRank(b);
-    
-    if (rankA !== rankB) return rankA - rankB;
-    
-    // If they have the same rank (e.g. "1º Ano" and "1º Ano e 4º Ano"), 
-    // the pure box comes before the mixed box.
-    if (mixedA && !mixedB) return 1;
-    if (!mixedA && mixedB) return -1;
-    
-    return a.localeCompare(b);
   };
 
   /*
@@ -630,10 +580,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
    * `src/lib/exportXlsx.ts`, e os dois caminhos mudam juntos.
    */
   const handleDownloadExcel = async () => {
-    if (currentAudit.errors.length > 0) {
-      const proceed = window.confirm(`ATENÇÃO - AUDITORIA LOGÍSTICA:\n\nO romaneio possui os seguintes apontamentos:\n${currentAudit.errors.map(e => `• ${e}`).join('\n')}\n\nDeseja prosseguir com a exportação para Excel mesmo assim?`);
-      if (!proceed) return;
-    }
+    if (!(await confirmarExportacao('a exportação para Excel'))) return;
     try {
       const { montarWorkbook } = await import('../lib/exportXlsx');
       const workbook = await montarWorkbook(editableManifest);
@@ -657,15 +604,12 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
       }
     } catch (e: any) {
       console.error(e);
-      alert('Erro ao gerar Excel: ' + e.message);
+      await avisar('Erro ao gerar o Excel', [e?.message || String(e)]);
     }
   };
 
-  const handleDownloadCSV = () => {
-    if (currentAudit.errors.length > 0) {
-      const proceed = window.confirm(`ATENÇÃO - AUDITORIA LOGÍSTICA:\n\nO romaneio possui os seguintes apontamentos:\n${currentAudit.errors.map(e => `• ${e}`).join('\n')}\n\nDeseja prosseguir com a exportação para CSV mesmo assim?`);
-      if (!proceed) return;
-    }
+  const handleDownloadCSV = async () => {
+    if (!(await confirmarExportacao('a exportação para CSV'))) return;
 
     try {
       const dateStr = editableManifest.date || new Date().toLocaleDateString('pt-BR');
@@ -677,19 +621,39 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
         ['Volume', 'Caixa', 'Dimensão (CxLxA) CM', 'Produto', 'Destino', 'Tipo', 'QNT', 'Peso Kg', 'Sequência', 'Relação', 'Check']
       ];
 
+      // As MESMAS funções do .xlsx e da tela: nome, QNT, relação, tipo. O CSV lia
+      // campos legados (productName, QNT crua) e saía diferente do papel.
+      const prefixoLinha = `(L${numeroDaLinha(editableManifest.linha)}.${currentYearStr})`;
       editableManifest.volumes.forEach((vol) => {
-        vol.items.forEach((item) => {
+        if (tipoCanonico(vol.type) === 'SPAGHETTI' && vol.items.length > 0) {
+          const u = linhaUnicaDoEspaguete(vol.items, vol.category);
+          const it0 = vol.items[0];
+          let rot0: string | undefined;
+          try { rot0 = it0.targetYearKey ? parseSchoolYear(it0.targetYearKey).label : undefined; } catch { rot0 = undefined; }
           rows.push([
-            String(vol.volumeNumber),
-            vol.type,
-            vol.dimensions,
-            item.product.name,
-            item.destination || 'Aluno',
-            item.product.type,
-            String(item.quantity),
-            typeof item.totalWeight === 'number' ? item.totalWeight.toFixed(3).replace('.', ',') : String(item.totalWeight),
-            '',
-            formatarRelacao(item.product.ratio, item.destination || vol.category),
+            String(vol.volumeNumber), rotuloDaEmbalagem(vol.type), vol.dimensions,
+            `${prefixoLinha} ${nomeDoProdutoNoRomaneio(it0.product, rot0)}`,
+            u.destinos.length > 1 ? u.destino : papelDoDestino(it0.destination || vol.category, rotuloDoProfessor(vol.items)),
+            categoriaDaCaixa(it0.product), '1', u.peso.toFixed(3).replace('.', ','),
+            it0.product.boxNumber ? `Caixa ${it0.product.boxNumber}` : '',
+            u.relacao.replace(/\n/g, ' / '), u.check
+          ]);
+          return;
+        }
+        vol.items.forEach((item) => {
+          let rot: string | undefined;
+          try { rot = item.targetYearKey ? parseSchoolYear(item.targetYearKey).label : undefined; } catch { rot = undefined; }
+          const base = nomeDoProdutoNoRomaneio(item.product, rot);
+          const nome = item.variante ? nomeComVariante(base, item.bundleSize ?? item.quantity, item.variante) : base;
+          rows.push([
+            String(vol.volumeNumber), rotuloDaEmbalagem(vol.type), vol.dimensions,
+            `${prefixoLinha} ${nome}`,
+            papelDoDestino(item.destination || vol.category, rotuloDoProfessor(vol.items)),
+            categoriaDaCaixa(item.product), String(quantidadeNoRomaneio(item)),
+            Number(item.totalWeight ?? 0).toFixed(3).replace('.', ','),
+            item.product.boxNumber ? `Caixa ${item.product.boxNumber}` : '',
+            formatarRelacao(item.product.ratio, item.destination || vol.category, item.product.professorChamadoDe, item.product.relacaoFixa,
+              item.product.packagingType === 'Espaguete' ? undefined : item.bundleSize),
             ''
           ]);
         });
@@ -709,7 +673,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
       URL.revokeObjectURL(url);
     } catch (e: any) {
       console.error(e);
-      alert('Erro ao gerar CSV: ' + e.message);
+      await avisar('Erro ao gerar o CSV', [e?.message || String(e)]);
     }
   };
 
@@ -729,6 +693,27 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
 
   return (
     <div className="max-w-5xl mx-auto min-h-[90vh] pb-12 print:p-0 print:m-0 print:pb-0 relative">
+      {dialogo && (
+        <div role="dialog" aria-modal="true" className="print:hidden"
+          style={{ position: 'fixed', inset: 0, zIndex: 80, background: 'rgba(8,11,15,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          <div style={{ background: 'var(--color-c-panel, #fff)', color: 'var(--color-c-text, #111)', border: '1px solid var(--color-c-line-2, #999)', width: '100%', maxWidth: 640, maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--color-c-line, #ddd)', fontWeight: 700, fontSize: 15 }}>{dialogo.titulo}</div>
+            <div style={{ padding: 18, overflowY: 'auto', fontSize: 13, lineHeight: 1.55 }}>
+              {dialogo.linhas.map((l, i) => <div key={i} style={{ marginBottom: 4 }}>{l}</div>)}
+            </div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', padding: '12px 18px', borderTop: '1px solid var(--color-c-line, #ddd)' }}>
+              {dialogo.confirmar && (
+                <button type="button" autoFocus onClick={() => fecharDialogo(false)}
+                  style={{ height: 36, padding: '0 16px', border: '1px solid var(--color-c-line-2, #999)', background: 'transparent', color: 'inherit', fontWeight: 600, cursor: 'pointer' }}>Cancelar</button>
+              )}
+              <button type="button" onClick={() => fecharDialogo(true)}
+                style={{ height: 36, padding: '0 16px', border: 'none', background: 'var(--color-brand-green, #22c55e)', color: 'var(--color-c-on-accent, #000)', fontWeight: 700, cursor: 'pointer' }}>
+                {dialogo.confirmar || 'OK'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Non-printable controls */}
       {/*
         Barra de ações no tema Console, igual à tela de montagem. O `print:hidden`
@@ -970,8 +955,8 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                         <td className="p-2.5 text-center font-mono">{v.caixas10cm}</td>
                         <td className="p-2.5 text-center font-mono">{v.caixas5cm}</td>
                         <td className="p-2.5 text-center font-mono">{v.sacos}</td>
-                        <td className={`p-2.5 text-center font-mono font-bold ${v.points > 30 ? 'text-rose-600 font-black' : 'text-slate-800'}`}>
-                          {v.points} / 30
+                        <td className={`p-2.5 text-center font-mono font-bold ${v.points > 36 ? 'text-rose-600 font-black' : 'text-slate-800'}`}>
+                          {v.points} / 36
                         </td>
                         <td className={`p-2.5 text-right font-mono font-bold ${v.weight > 18 ? 'text-rose-600 font-black' : 'text-slate-800'}`}>
                           {v.weight.toFixed(3)} kg
@@ -1121,7 +1106,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
             {editableManifest.remessa && (
               <div className="w-28 shrink-0 flex justify-center items-center border-l-[2px] border-black px-1 bg-[#00FF00]">
                 <span className="text-[11px] font-bold leading-tight text-center text-black uppercase">
-                  {editableManifest.remessa === 'Professor' ? 'Material do Professor' : 'Material do Aluno'}
+                  {editableManifest.remessa === 'Professor' ? `Material do ${rotuloDoProfessor(editableManifest.volumes.flatMap(v => v.items))}` : 'Material do Aluno'}
                 </span>
               </div>
             )}
@@ -1193,8 +1178,8 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
               const lowerType = type.toLowerCase();
               if (lowerType.includes('coletiva')) { dimension = '52 x 38 x 32 cm'; printType = 'Coletiva'; }
               else if (lowerType.includes('tubo')) { dimension = '100 x 10 x 10 cm'; printType = 'Tubo'; }
-              else if (lowerType.includes('espaguete') || lowerType.includes('embalagem')) { dimension = '145 x 53 x 80 cm'; printType = 'Embalagem Espaguete'; }
-              else if (lowerType.includes('plástica') || lowerType.includes('plastica')) { dimension = '200 x 295 x 420 mm'; printType = 'Caixa plástica'; }
+              else if (lowerType.includes('espaguete') || lowerType.includes('embalagem')) { dimension = (editableManifest.volumes.find((v: any) => tipoCanonico(v.type) === 'SPAGHETTI')?.dimensions) || '34 x 28 x 164 cm'; printType = 'Embalagem'; }
+              else if (lowerType.includes('plástica') || lowerType.includes('plastica')) { dimension = '20 x 29,5 x 42 cm'; printType = 'Caixa plástica'; }
 
               return (
                  <div key={type} className="mb-4 text-xs md:text-sm font-bold text-black">
@@ -1274,25 +1259,15 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
 
         {/* Flat array of sections to map through to match the PDF */}
         {(() => {
-          const sections = Object.keys(groupedVolumes['Aluno']).sort(sortYears).map(year => ({ title: `${year}`, items: groupedVolumes['Aluno'][year] }));
-          const profItems = editableManifest.volumes
-              .filter(v => v.category === 'Professor')
-              .sort((a, b) => {
-                  const rank = sortYears(a.year, b.year);
-                  if (rank !== 0) return rank;
-                  const typePriority = (type: string) => {
-                      if (type === 'Embalagem') return 0;
-                      if (type === 'Caixa Coletiva') return 1;
-                      if (type === 'Caixa Plástica' || type === 'Plástica') return 2;
-                      if (type === 'Tubo' || type === 'Caixa Tubo' || type === 'Espaguete') return 3;
-                      return 4;
-                  };
-                  return typePriority(a.type) - typePriority(b.type);
-              });
-          if (profItems.length > 0) {
-              sections.push({ title: 'Material do professor', items: profItems as any });
-          }
-          return sections;
+          // As seções são as MESMAS do .xlsx (`blocosDoRomaneio`), na ordem da
+          // numeração do motor. A tela reordenava por conta própria: o Parthenon
+          // mostrava o Tubo do professor antes da Coletiva. O rótulo do aluno é o
+          // do agrupamento (série escrita à mão vence).
+          const tituloDoAluno = (v: Volume) => v.yearManual && v.year ? v.year : buildYearHeading(v);
+          return blocosDoRomaneio(editableManifest.volumes, tituloDoAluno).map(([title, vols]) => ({
+            title,
+            items: vols.map(v => (v.category === 'Professor' || v.year === tituloDoAluno(v)) ? v : { ...v, year: tituloDoAluno(v) })
+          }));
         })().map((section, idx) => (
           <div key={idx} className="mb-6 text-black">
             <table className="w-full text-[10px] text-center border-collapse break-inside-avoid table-fixed border-[2px] border-black">
@@ -1316,16 +1291,18 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
               </thead>
               {section.items.map((vol: Volume, volIdx: number) => (
               <tbody data-pdf-block="true" key={`vol-${volIdx}`} className="break-inside-avoid">
-                {vol.items.map((item, itemIdx) => {
+                {((!editMode && tipoCanonico(vol.type) === 'SPAGHETTI') ? vol.items.slice(0, 1) : vol.items).map((item, itemIdx) => {
+                    const embalagemUnica = (!editMode && tipoCanonico(vol.type) === 'SPAGHETTI') ? linhaUnicaDoEspaguete(vol.items, vol.category) : null;
+                    const itensNaLinha = embalagemUnica ? 1 : vol.items.length;
                     let dimension = vol.dimensions || '52 x 38 x 32 cm';
                     let caixaName = vol.type;
 
                     const lowerVolType = (vol.type || '').toLowerCase();
                     if (lowerVolType.includes('coletiva')) { dimension = '52 x 38 x 32 cm'; caixaName = 'Coletiva'; }
                     else if (lowerVolType.includes('tubo')) { dimension = '100 x 10 x 10 cm'; caixaName = 'Tubo'; }
-                    else if (lowerVolType.includes('espaguete') || lowerVolType.includes('embalagem')) { dimension = '145 x 53 x 80 cm'; caixaName = 'Embalagem Espaguete'; }
+                    else if (lowerVolType.includes('espaguete') || lowerVolType.includes('embalagem')) { dimension = vol.dimensions || '34 x 28 x 164 cm'; caixaName = 'Embalagem'; }
                     else if (lowerVolType.includes('plástica') || lowerVolType.includes('plastica')) {
-                       dimension = '200 x 295 x 420 mm';
+                       dimension = '20 x 29,5 x 42 cm';
                        caixaName = 'Plástica';
                     }
 
@@ -1334,9 +1311,10 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                     // "1 x 5 Grupos" enquanto a planilha dizia "1x 20 Alunos".
                     const ehDoProfessor = item.destination === 'Professor'
                       || vol.category === 'Professor'
-                      || (section.title || '').toLowerCase() === 'material do professor';
+                      || /^material do (professor|mediador)$/i.test(section.title || '');
                     const relacaoText = formatarRelacao(
-                      item.product.ratio, ehDoProfessor ? 'Professor' : 'Aluno'
+                      item.product.ratio, ehDoProfessor ? 'Professor' : 'Aluno', item.product.professorChamadoDe, item.product.relacaoFixa,
+                      item.product.packagingType === 'Espaguete' ? undefined : item.bundleSize
                     );
 
                     // O prefixo de série é a série de DESTINO, não a do catálogo:
@@ -1345,8 +1323,10 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                     try { rotuloDestino = item.targetYearKey ? parseSchoolYear(item.targetYearKey).label : undefined; }
                     catch { rotuloDestino = undefined; }
 
+                    // O nome sai de `nomeDoProdutoNoRomaneio`, o mesmo do .xlsx: o suporte
+                    // de cola quente é "Suporte de Cola Quente", sem série (catálogo).
                     // Remove "(Material do Professor)", "- Complementar", and "(Pacote c/ x)" / "embalagem com x" from name
-                    let displayName = nomeComSerieDeDestino(item.product.name, rotuloDestino)
+                    let displayName = nomeDoProdutoNoRomaneio(item.product, rotuloDestino)
                       .replace(/\(Material do Professor\)/gi, '')
                       .replace(/\s*-\s*Complementar$/i, '')
                       .replace(/\s*\(?(?:Pacote|Embalagem)\s*(?:c\/|com)?\s*\d+\)?$/gi, '')
@@ -1357,7 +1337,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                       <tr key={`${vol.volumeNumber}-${itemIdx}`} className="font-semibold text-black border-y border-black">
                         {itemIdx === 0 ? (
                           <>
-                            <td className="border-y border-black py-0.5 px-1 bg-white" rowSpan={vol.items.length}>
+                            <td className="border-y border-black py-0.5 px-1 bg-white" rowSpan={itensNaLinha}>
                               {editMode ? (
                                 <div className="flex flex-col gap-1.5 items-center px-0.5 min-w-[70px]">
                                   <div className="flex flex-col items-center w-full">
@@ -1396,7 +1376,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                                 String(vol.volumeNumber).split('/')[0]
                               )}
                             </td>
-                            <td className="border-y border-black py-0.5 px-1 bg-white" rowSpan={vol.items.length}>
+                            <td className="border-y border-black py-0.5 px-1 bg-white" rowSpan={itensNaLinha}>
                               {editMode ? (
                                 <select
                                   className="w-full text-center bg-amber-50/50 hover:bg-amber-100/60 focus:bg-white text-xs font-bold border border-amber-200/40 focus:border-amber-500 rounded py-0.5 outline-none px-1"
@@ -1406,15 +1386,15 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                                     let dims = vol.dimensions;
                                     if (newType === 'Caixa Coletiva') dims = '52 x 38 x 32 cm';
                                     else if (newType === 'Tubo') dims = '100 x 10 x 10 cm';
-                                    else if (newType === 'Espaguete') dims = '145 x 53 x 80 cm';
-                                    else if (newType === 'Embalagem') dims = '145 x 53 x 80 cm';
-                                    else if (newType === 'Caixa Plástica') dims = '200 x 295 x 420 mm';
+                                    else if (newType === 'Espaguete') dims = vol.dimensions || '34 x 28 x 164 cm';
+                                    else if (newType === 'Embalagem') dims = vol.dimensions || '34 x 28 x 164 cm';
+                                    else if (newType === 'Caixa Plástica') dims = '20 x 29,5 x 42 cm';
                                     handleUpdateVolume((vol as any).id, { type: newType, dimensions: dims });
                                   }}
                                 >
                                   <option value="Caixa Coletiva">Coletiva</option>
                                   <option value="Tubo">Tubo</option>
-                                  <option value="Espaguete">Tubo (Espaguete)</option>
+                                  <option value="Espaguete">Embalagem (espaguete)</option>
                                   <option value="Embalagem">Embalagem</option>
                                   <option value="Caixa Plástica">Plástica</option>
                                 </select>
@@ -1422,7 +1402,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                                 caixaName
                               )}
                             </td>
-                            <td className="border-y border-black py-0.5 px-1 bg-white" rowSpan={vol.items.length}>
+                            <td className="border-y border-black py-0.5 px-1 bg-white" rowSpan={itensNaLinha}>
                               {editMode ? (
                                 <input
                                   type="text"
@@ -1473,7 +1453,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                               <option value="Professor">Professor</option>
                             </select>
                           ) : (
-                            item.destination === 'Professor' || vol.category === 'Professor' || (section.title || '').toLowerCase() === 'material do professor' ? 'Professor' : 'Aluno'
+                            embalagemUnica && embalagemUnica.destinos.length > 1 ? embalagemUnica.destino : item.destination === 'Professor' || vol.category === 'Professor' || /^material do (professor|mediador)$/i.test(section.title || '') ? papelDoDestino('Professor', rotuloDoProfessor(vol.items)) : 'Aluno'
                           )}
                         </td>
                         <td className="border-y border-black py-0.5 px-1 bg-white">
@@ -1507,12 +1487,11 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                               // A escrita da QNT mora em `formatoRomaneio.ts`, uma só:
                               // aqui dizia "pacote com" e a planilha "embalagem com",
                               // o mesmo item com dois nomes em dois papéis.
-                              let bSize = item.bundleSize;
-                              if (!bSize) {
-                                const m = item.product.name.match(/\(?(?:Pacote|Embalagem)\s*(?:c\/|com)?\s*(\d+)\)?/i);
-                                if (m) bSize = parseInt(m[1], 10);
-                              }
-                              return formatarQuantidade(item.quantity, bSize, item.product.packagingType);
+                              // `quantidadeNoRomaneio` é a mesma do .xlsx: o suporte sai
+                              // em suportes (4, 2, 12), nunca 1 por caixa.
+                              if (embalagemUnica) return 1;
+                              const m = item.bundleSize ? null : item.product.name.match(/\(?(?:Pacote|Embalagem)\s*(?:c\/|com)?\s*(\d+)\)?/i);
+                              return quantidadeNoRomaneio(item, m ? parseInt(m[1], 10) : undefined);
                             })()
                           )}
                         </td>
@@ -1529,7 +1508,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                               }}
                             />
                           ) : (
-                            item.totalWeight.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+                            (embalagemUnica ? embalagemUnica.peso : item.totalWeight).toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })
                           )}
                         </td>
                         <td className="border-y border-black py-0.5 px-1 bg-white">
@@ -1553,7 +1532,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                               onChange={(e) => handleUpdateItem((vol as any).id, item.id, { product: { ...item.product, ratio: e.target.value } })}
                             />
                           ) : (
-                            relacaoText
+                            embalagemUnica ? <span style={{ whiteSpace: 'pre-line' }}>{embalagemUnica.relacao}</span> : relacaoText
                           )}
                         </td>
                         <td className="border-y border-black py-0.5 px-1 bg-white">
@@ -1589,7 +1568,7 @@ export function ManifestView({ manifest, onBack, onFechar }: ManifestViewProps) 
                                </button>
                             </div>
                           ) : (
-                            null
+                            embalagemUnica ? embalagemUnica.check : null
                           )}
                         </td>
                       </tr>

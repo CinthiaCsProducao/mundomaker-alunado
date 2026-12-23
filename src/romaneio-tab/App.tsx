@@ -4,10 +4,12 @@
  * Mudança aqui some na próxima geração. Mude lá e gere de novo.
  */
 import React, { useState } from 'react';
-import { OrderInput, PedidoInicial } from './components/OrderInput';
+import { OrderInput } from './components/OrderInput';
 import { ManifestView } from './components/ManifestView';
+import { Revisor } from './components/Revisor';
+import type { PedidoInicial } from './lib/pedidoInicial';
 import { generateManifest, dividirPorDestino, saiEmDuasRemessas } from './lib/packaging';
-import { OrderItem, Manifest } from './types';
+import { OrderItem, Manifest, Product } from './types';
 import { format } from 'date-fns';
 
 /**
@@ -25,7 +27,7 @@ import { format } from 'date-fns';
 /** Uma carga pode virar um romaneio ou dois — ver `saiEmDuasRemessas`. */
 type Remessa = { rotulo: 'Aluno' | 'Professor'; manifest: Manifest };
 
-/** [MODIFICADO NO MUNDO MAKER] Dados entregues ao sistema de fora ao fechar um romaneio. */
+/** Dados entregues ao sistema de fora ao fechar um romaneio. Formato do Facilite: não mudar. */
 export type RomaneioFechado = {
   manifest: Manifest;
   rotulo: 'Aluno' | 'Professor';
@@ -33,18 +35,21 @@ export type RomaneioFechado = {
   xlsx: Blob;
 };
 
-export type { PedidoInicial };
-
-export default function App({ onFecharRomaneio, pedidoInicial }: { onFecharRomaneio?: (dados: RomaneioFechado) => Promise<void> | void; pedidoInicial?: PedidoInicial }) {
+export default function App({ onFecharRomaneio, pedidoInicial }: {
+  onFecharRomaneio?: (dados: RomaneioFechado) => Promise<void> | void;
+  pedidoInicial?: PedidoInicial;
+} = {}) {
   const [remessas, setRemessas] = useState<Remessa[] | null>(null);
   const [atual, setAtual] = useState(0);
   const [aviso, setAviso] = useState<string[]>([]);
+  const [modo, setModo] = useState<'gerar' | 'revisar'>('gerar');
 
-  const handleGenerate = (items: OrderItem[], schoolName: string, linha?: string) => {
+  const handleGenerate = (items: OrderItem[], schoolName: string, linha?: string, separar?: boolean, catalogo?: Product[]) => {
     const date = format(new Date(), 'dd/MM/yyyy');
-    const inteiro = generateManifest(items, schoolName, date, linha);
+    const opcoes = catalogo ? { catalogo } : {};
+    const inteiro = generateManifest(items, schoolName, date, linha, opcoes);
 
-    if (!saiEmDuasRemessas(linha)) {
+    if (!saiEmDuasRemessas(linha) || !separar) {
       setRemessas([{ rotulo: 'Aluno', manifest: inteiro }]);
       setAtual(0);
       setAviso([]);
@@ -57,7 +62,7 @@ export default function App({ onFecharRomaneio, pedidoInicial }: { onFecharRoman
 
       A ORDEM aqui é a da doca — professor primeiro.
     */
-    const { aluno, professor, problemas } = dividirPorDestino(inteiro);
+    const { aluno, professor, problemas } = dividirPorDestino(inteiro, opcoes);
     const lista: Remessa[] = [];
     if (professor.summary.totalVolumes > 0) lista.push({ rotulo: 'Professor', manifest: professor });
     if (aluno.summary.totalVolumes > 0) lista.push({ rotulo: 'Aluno', manifest: aluno });
@@ -69,7 +74,7 @@ export default function App({ onFecharRomaneio, pedidoInicial }: { onFecharRoman
 
   const voltar = () => { setRemessas(null); setAviso([]); setAtual(0); };
 
-  /** [MODIFICADO NO MUNDO MAKER] Salva no histórico e tira a remessa fechada da tela. */
+  /** Entrega ao histórico e tira a remessa fechada da tela. */
   const fecharRemessa = async (dados: { manifest: Manifest; pdf: Blob; xlsx: Blob }) => {
     if (!remessas || !onFecharRomaneio) return;
     const { rotulo } = remessas[atual];
@@ -125,5 +130,23 @@ export default function App({ onFecharRomaneio, pedidoInicial }: { onFecharRoman
     );
   }
 
-  return <OrderInput onGenerate={handleGenerate} pedidoInicial={pedidoInicial} />;
+  const abas = (
+    <nav className="flex justify-center gap-1 pt-3 print:hidden" aria-label="Modo">
+      {(['gerar', 'revisar'] as const).map(m => (
+        <button key={m} onClick={() => setModo(m)} aria-pressed={modo === m}
+          className="rounded px-4 py-1.5 text-xs font-bold uppercase tracking-wider"
+          style={modo === m
+            ? { background: 'var(--color-c-text)', color: 'var(--color-c-panel)' }
+            : { color: 'var(--color-c-dim)', border: '1px solid var(--color-c-line)' }}>
+          {m === 'gerar' ? 'Gerar romaneio' : 'Revisar romaneios'}
+        </button>
+      ))}
+    </nav>
+  );
+  return (
+    <div style={{ minHeight: 'var(--romaneio-altura, 100vh)', background: 'var(--color-c-base)', fontFamily: 'var(--font-app)' }}>
+      {abas}
+      {modo === 'gerar' ? <OrderInput onGenerate={handleGenerate} pedidoInicial={pedidoInicial} /> : <Revisor />}
+    </div>
+  );
 }

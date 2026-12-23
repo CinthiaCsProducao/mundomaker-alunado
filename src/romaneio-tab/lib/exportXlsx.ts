@@ -11,9 +11,9 @@
  */
 
 import ExcelJS from 'exceljs';
-import { Manifest, Volume, EXTERNAL_PACKAGES } from '../types';
+import { Manifest, Volume, EXTERNAL_PACKAGES, ExternalPackageType } from '../types';
 
-import { formatarRelacao, numeroDaLinha, nomeComSerieDeDestino, formatarQuantidade, anoDaLinhaCurto, categoriaDaCaixa, textoDoPacote, nomeComVariante } from './formatoRomaneio';
+import { linhaUnicaDoEspaguete, rotuloDoProfessor, papelDoDestino, formatarRelacao, numeroDaLinha, nomeDoProdutoNoRomaneio, anoDaLinhaCurto, categoriaDaCaixa, textoDoPacote, nomeComVariante, tipoCanonico, ROTULO_DA_EMBALAGEM, rotuloDaEmbalagem, quantidadeNoRomaneio, blocosDoRomaneio } from './formatoRomaneio';
 import { parseSchoolYear } from './schoolYears';
 import { ICONES_XLSX } from '../data/iconesXlsx';
 
@@ -64,14 +64,13 @@ const CABECALHO = [
   'QNT', 'Peso Kg', 'Sequência', 'Relação', 'Check'
 ];
 
-/** rótulo do tipo de volume -> ícone do gabarito e dimensão impressa */
-/** "Caixa Coletiva" é o nome interno; no romaneio a coluna Caixa diz "Coletiva". */
-const ROTULO: Record<string, string> = {
-  [EXTERNAL_PACKAGES.COLLECTIVE.label]: EXTERNAL_PACKAGES.COLLECTIVE.countFilter,
-  [EXTERNAL_PACKAGES.TUBE.countFilter]: 'Tubo',
-  [EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter]: 'Caixa plástica',
-  [EXTERNAL_PACKAGES.SPAGHETTI.label]: 'Espaguete'
-};
+/**
+ * Tudo o que depende do TIPO do volume (rótulo, ícone, dimensão, COUNTIF) é
+ * indexado pela chave CANÔNICA (`tipoCanonico`, em formatoRomaneio.ts), nunca
+ * pelo texto gravado no volume. Indexar pelo texto fazia "Caixa Tubo",
+ * "Espaguete" ou "Embalagem" saírem sem ícone, calados.
+ */
+const ORDEM_DO_GABARITO: ExternalPackageType[] = ['COLLECTIVE', 'TUBE', 'PLASTIC_BOX', 'SPAGHETTI'];
 
 /**
  * Altura de desenho dos ícones do gabarito, em pixels.
@@ -101,23 +100,73 @@ const EMU_POR_PX = 9525;
  * aqui** e regenere `src/data/iconesXlsx.ts`. É esta proporção, e não o tamanho
  * do arquivo, que decide largura e posição no gabarito.
  */
-const TIPOS: Record<string, { icone: string; proporcao: number }> = {
-  [EXTERNAL_PACKAGES.COLLECTIVE.label]: { icone: 'coletiva.png', proporcao: 1000 / 800 },
-  [EXTERNAL_PACKAGES.TUBE.countFilter]: { icone: 'tubo.png', proporcao: 600 / 1340 },
-  [EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter]: { icone: 'plastica.png', proporcao: 1000 / 800 },
-  [EXTERNAL_PACKAGES.SPAGHETTI.label]: { icone: 'espaguete.png', proporcao: 800 / 944 }
+const TIPOS: Record<ExternalPackageType, { icone: string; proporcao: number }> = {
+  COLLECTIVE: { icone: 'coletiva.png', proporcao: 1000 / 800 },
+  TUBE: { icone: 'tubo.png', proporcao: 600 / 1340 },
+  PLASTIC_BOX: { icone: 'plastica.png', proporcao: 1000 / 800 },
+  SPAGHETTI: { icone: 'espaguete.png', proporcao: 800 / 944 }
 };
 
-const DIMENSOES: Record<string, string> = {
-  [EXTERNAL_PACKAGES.COLLECTIVE.label]: EXTERNAL_PACKAGES.COLLECTIVE.dimensions,
-  [EXTERNAL_PACKAGES.TUBE.countFilter]: EXTERNAL_PACKAGES.TUBE.dimensions,
-  [EXTERNAL_PACKAGES.PLASTIC_BOX.countFilter]: EXTERNAL_PACKAGES.PLASTIC_BOX.dimensions,
-  [EXTERNAL_PACKAGES.SPAGHETTI.label]: EXTERNAL_PACKAGES.SPAGHETTI.dimensions
+const DIMENSOES: Record<ExternalPackageType, string> = {
+  COLLECTIVE: EXTERNAL_PACKAGES.COLLECTIVE.dimensions,
+  TUBE: EXTERNAL_PACKAGES.TUBE.dimensions,
+  PLASTIC_BOX: EXTERNAL_PACKAGES.PLASTIC_BOX.dimensions,
+  SPAGHETTI: EXTERNAL_PACKAGES.SPAGHETTI.dimensions
 };
 
+/**
+ * Largura REAL da coluna em pixels, pela fórmula do Excel (Calibri 11, dígito
+ * de 7 px): `trunc(((256·w + trunc(128/7)) / 256) · 7)`. A conta antiga,
+ * `w·7 + 5`, somava 5 px de enchimento que a largura gravada já inclui: cada
+ * coluna parecia 5 px mais larga do que é, e o centro do ícone saía torto.
+ */
 function larguraPx(coluna: number): number {
   const letra = String.fromCharCode(64 + coluna);
-  return Math.round((LARGURAS[letra] ?? 8.43) * 7 + 5);
+  const w = LARGURAS[letra] ?? 8.43;
+  return Math.trunc(((256 * w + Math.trunc(128 / 7)) / 256) * 7);
+}
+
+/** Linha (1-based) da faixa "Gabarito das caixas", que desce com o nº de embalagens. */
+export const linhaDoGabarito = (nTipos: number): number => 4 * nTipos + 12;
+
+/**
+ * ONDE e de que TAMANHO cada ícone do gabarito é desenhado. Função pura, para
+ * ser testada sem abrir planilha.
+ *
+ * Garantias (há teste conferindo o drawing1.xml do arquivo gerado):
+ * - largura/altura = proporção do PNG do asset (escala igual nos dois eixos);
+ * - linha-âncora = a de BAIXO do rótulo (0-based `linhaGabarito + 1`), com
+ *   3 px de recuo e altura ≤ ALTURA_ICONE, dentro da linha de ALTURA_ICONE + 6 px;
+ * - coluna-âncora dentro do grupo do rótulo, deslocamento menor que a coluna,
+ *   centrado no grupo.
+ * Ancoragem é `oneCellAnchor` com deslocamento em EMU — ver o comentário em
+ * `montarWorkbook` sobre a fração de coluna.
+ */
+export function posicaoDoIcone(tipo: ExternalPackageType, indice: number, nTipos: number): {
+  nativeCol: number; colOffPx: number; nativeRow: number; rowOffPx: number;
+  largura: number; altura: number; colunaRotulo: number; colunasPorGrupo: number;
+} {
+  const colunasPorGrupo = nTipos <= 3 ? 3 : 2;
+  const c1 = COL_INI + indice * colunasPorGrupo;
+  const proporcao = TIPOS[tipo].proporcao;
+  const larguraGrupo = Array.from({ length: colunasPorGrupo })
+    .reduce<number>((soma, _v, k) => soma + larguraPx(c1 + k), 0);
+  // Escala única nos dois eixos: a altura manda, e só encolhe se não couber.
+  const escala = Math.min(1, (larguraGrupo - 10) / (ALTURA_ICONE * proporcao));
+  const altura = Math.round(ALTURA_ICONE * escala);
+  const largura = Math.round(altura * proporcao);
+
+  let folga = Math.max(0, Math.round((larguraGrupo - largura) / 2));
+  let col = c1;
+  while (folga >= larguraPx(col) && col < c1 + colunasPorGrupo - 1) {
+    folga -= larguraPx(col);
+    col++;
+  }
+  return {
+    nativeCol: col - 1, colOffPx: folga,
+    nativeRow: linhaDoGabarito(nTipos) + 1, rowOffPx: 3,
+    largura, altura, colunaRotulo: c1, colunasPorGrupo
+  };
 }
 
 
@@ -131,10 +180,13 @@ function larguraPx(coluna: number): number {
  *
  * Quem grava em disco é `exportarRomaneio`, abaixo, que só o CLI chama.
  */
+/** Fim do intervalo das fórmulas do Resumo. Era 500 e o Mendel (232 volumes) já ocupa 400 linhas. */
+const ULTIMA_LINHA_DAS_FORMULAS = 5000;
+
 export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbook> {
   // Ano da LINHA, não da data nem do relógio — ver `ANO_DA_LINHA`.
   const anoCurto = anoDaLinhaCurto();
-  const prefixo = `(L${(manifest.linha || '3').replace(/\D/g, '') || '3'}.${anoCurto})`;
+  const prefixo = `(L${numeroDaLinha(manifest.linha)}.${anoCurto})`;
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Romaneio');
 
@@ -186,11 +238,30 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
     if (formato) b.numFmt = formato;
   };
 
-  // ---- tipos de embalagem presentes, na ordem em que aparecem ----
-  const presentes: string[] = [];
+  // ---- tipos de embalagem presentes, pela chave CANÔNICA, em ordem fixa ----
+  // Tipo que ninguém conhece não some: vira aviso e sai com o texto como veio
+  // (sem ícone), para quem confere ver. Nunca `return` calado.
+  const canonicos = new Set<ExternalPackageType>();
+  const desconhecidos: string[] = [];
   manifest.volumes.forEach(v => {
-    if (!presentes.includes(v.type)) presentes.push(v.type);
+    const c = tipoCanonico(v.type);
+    if (c) canonicos.add(c);
+    else if (!desconhecidos.includes(v.type)) desconhecidos.push(v.type);
   });
+  desconhecidos.forEach(t => console.warn(`  aviso: tipo de volume desconhecido "${t}" — sai sem ícone no gabarito`));
+  const presentes: string[] = [...ORDEM_DO_GABARITO.filter(c => canonicos.has(c)), ...desconhecidos];
+  const rotuloDe = (tipo: string) => (ROTULO_DA_EMBALAGEM as Record<string, string>)[tipo] ?? rotuloDaEmbalagem(tipo);
+  const dimensaoDe = (tipo: string, reserva = '') => {
+    const c = tipoCanonico(tipo) ?? (tipo in DIMENSOES ? tipo as ExternalPackageType : null);
+    // A embalagem de espaguete cresce com a quantidade: o Resumo mostra as
+    // medidas REAIS dos volumes (iguais, uma só; diferentes, todas).
+    if (c === 'SPAGHETTI') {
+      const medidas = [...new Set(manifest.volumes.filter(v => tipoCanonico(v.type) === 'SPAGHETTI')
+        .map(v => v.dimensions).filter(Boolean))];
+      if (medidas.length) return medidas.join(' / ');
+    }
+    return c ? DIMENSOES[c] : reserva;
+  };
 
   // A tabela desce conforme o nº de embalagens; as fórmulas acompanham.
   const primeiraLinhaDados = 4 * presentes.length + 21;
@@ -220,7 +291,9 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
 
   if (temMarca) {
     const marca = ws.getCell(2, 10);
-    marca.value = manifest.remessa === 'Professor' ? 'MATERIAL DO PROFESSOR' : 'MATERIAL DO ALUNO';
+    marca.value = manifest.remessa === 'Professor'
+      ? `MATERIAL DO ${rotuloDoProfessor(manifest.volumes.flatMap(v => v.items)).toUpperCase()}`
+      : 'MATERIAL DO ALUNO';
     marca.font = { name: FONTE, size: 11, bold: true };
     marca.alignment = centro;
     marca.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: VERDE } };
@@ -269,21 +342,30 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
   ws.getRow(5).height = 18.75;
 
   faixa(6, 'Resumo de Carga');
-  par(7, 'Qnt. Volume', { formula: `MAX(B${primeiraLinhaDados}:B500)` }, '#,##0');
-  par(8, 'Peso (KG)', { formula: `SUM(I${primeiraLinhaDados}:I500)` }, '#,##0.000');
+  // Fórmula COM o resultado gravado: quem abre sem recalcular (visualizador,
+  // prévia de e-mail, script com ExcelJS) vê o número, não uma célula vazia.
+  const pesoTotal = Math.round(manifest.volumes.flatMap(v => v.items)
+    .reduce((s, i) => s + (i.totalWeight ?? 0), 0) * 1000) / 1000;
+  par(7, 'Qnt. Volume', { formula: `MAX(B${primeiraLinhaDados}:B${ULTIMA_LINHA_DAS_FORMULAS})`,
+    result: Math.max(0, ...manifest.volumes.map(numeroDoVolume)) }, '#,##0');
+  par(8, 'Peso (KG)', { formula: `SUM(I${primeiraLinhaDados}:I${ULTIMA_LINHA_DAS_FORMULAS})`, result: pesoTotal }, '#,##0.000');
 
   faixa(10, 'Embalagens e Medidas C X L X A (CM)');
   let linha = 11;
   for (const tipo of presentes) {
-    par(linha, 'Tipo:', ROTULO[tipo] || tipo);
+    // O COUNTIF conta VOLUMES, não linhas: a coluna Caixa é mesclada por volume
+    // e só a célula-mestre tem valor. Desfazer esse merge faz o resumo contar errado.
+    const quantos = manifest.volumes.filter(v =>
+      (tipoCanonico(v.type) ?? v.type) === tipo).length;
+    par(linha, 'Tipo:', rotuloDe(tipo));
     par(linha + 1, 'Unidade:',
-      { formula: `COUNTIF(C${primeiraLinhaDados}:C500,"*${ROTULO[tipo] || tipo}*")` }, '#,##0');
-    par(linha + 2, 'Tamanho:', DIMENSOES[tipo] || '');
+      { formula: `COUNTIF(C${primeiraLinhaDados}:C${ULTIMA_LINHA_DAS_FORMULAS},"*${rotuloDe(tipo)}*")`, result: quantos }, '#,##0');
+    par(linha + 2, 'Tamanho:', dimensaoDe(tipo));
     linha += 4;
   }
 
   // ---------------- gabarito ----------------
-  const linhaGabarito = 4 * presentes.length + 12;
+  const linhaGabarito = linhaDoGabarito(presentes.length);
   faixa(linhaGabarito, 'Gabarito das caixas');
   ws.getRow(linhaGabarito + 1).height = 22;
   // A linha acompanha a altura do desenho (1 px = 0,75 pt) mais uma folga de
@@ -292,31 +374,21 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
   ws.getRow(linhaGabarito + 2).height = (ALTURA_ICONE + 6) * 0.75;
   ws.getRow(linhaGabarito + 3).height = 21;
 
-  const colunasPorGrupo = presentes.length <= 3 ? 3 : 2;
   presentes.forEach((tipo, i) => {
+    const colunasPorGrupo = presentes.length <= 3 ? 3 : 2;
     const c1 = COL_INI + i * colunasPorGrupo;
     ws.mergeCells(linhaGabarito + 1, c1, linhaGabarito + 1, c1 + colunasPorGrupo - 1);
     const rotulo = ws.getCell(linhaGabarito + 1, c1);
-    rotulo.value = ROTULO[tipo] || tipo;
+    rotulo.value = rotuloDe(tipo);
     rotulo.font = { name: FONTE, size: 14, bold: true };
     rotulo.alignment = centro;
 
-    const info = TIPOS[tipo];
-    if (!info) return;
-    const base64 = ICONES_XLSX[info.icone];
+    if (!(tipo in TIPOS)) return;   // desconhecido: já avisado acima
+    const canon = tipo as ExternalPackageType;
+    const base64 = ICONES_XLSX[TIPOS[canon].icone];
     if (!base64) {
-      console.warn(`  aviso: ícone ausente para ${tipo} (${info.icone})`);
+      console.warn(`  aviso: ícone ausente para ${tipo} (${TIPOS[canon].icone})`);
       return;
-    }
-
-    let altura = ALTURA_ICONE;
-    let largura = Math.round(ALTURA_ICONE * info.proporcao);
-    const larguraGrupo = Array.from({ length: colunasPorGrupo })
-      .reduce<number>((soma, _v, k) => soma + larguraPx(c1 + k), 0);
-    if (largura > larguraGrupo - 10) {
-      const escala = (larguraGrupo - 10) / largura;
-      largura = Math.round(largura * escala);
-      altura = Math.round(altura * escala);
     }
 
     /*
@@ -325,25 +397,23 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
       `tl: { col: 1.889 }` parecia centrar, e não centrava: o ExcelJS converte a
       parte fracionária pelo próprio modelo de largura, e os 88 px pedidos
       viravam 13 px no arquivo. O desenho ficava 76 px à esquerda do centro do
-      grupo — era esta a foto "descentralizada". Com `nativeColOff` em EMU
-      (1 px = 9525) o deslocamento é exatamente o calculado, sem intermediário.
-    */
-    let folga = Math.max(0, Math.round((larguraGrupo - largura) / 2));
-    let colImagem = c1;
-    while (folga >= larguraPx(colImagem) && colImagem < c1 + colunasPorGrupo - 1) {
-      folga -= larguraPx(colImagem);
-      colImagem++;
-    }
+      grupo. Com `nativeColOff` em EMU (1 px = 9525) o deslocamento é
+      exatamente o calculado. NÃO troque por twoCellAnchor nem por fração.
 
+      Imagem do gabarito NUNCA é injetada por pós-processamento: se faltar
+      ícone, o defeito é o tipo do volume (`tipoCanonico`), não esta conta.
+    */
+    const p = posicaoDoIcone(canon, i, presentes.length);
     const id = wb.addImage({ base64, extension: 'png' });
     ws.addImage(id, {
       tl: {
-        nativeCol: colImagem - 1,
-        nativeColOff: folga * EMU_POR_PX,
-        nativeRow: linhaGabarito + 1,
-        nativeRowOff: 3 * EMU_POR_PX
+        nativeCol: p.nativeCol,
+        nativeColOff: p.colOffPx * EMU_POR_PX,
+        nativeRow: p.nativeRow,
+        nativeRowOff: p.rowOffPx * EMU_POR_PX
       } as any,
-      ext: { width: largura, height: altura }
+      ext: { width: p.largura, height: p.altura },
+      editAs: 'oneCell'
     });
   });
 
@@ -377,7 +447,7 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
 
   // ---------------- tabela ----------------
   let atual = primeiraLinhaDados;
-  const blocos = agruparPorBloco(manifest.volumes);
+  const blocos = blocosDoRomaneio(manifest.volumes);
 
   for (const [tituloBloco, volumes] of blocos) {
     mesclar(atual);
@@ -410,31 +480,39 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
         "1 (pacote com 38 com furo + 38 sem furo)" numa célula só precisaria de
         40 caracteres numa coluna de 22.
       */
-      const temVariante = vol.items.some(i => i.variante);
+      const ehEmbalagemDeEspaguete = tipoCanonico(vol.type) === 'SPAGHETTI';
+      const temVariante = !ehEmbalagemDeEspaguete && vol.items.some(i => i.variante);
       const totalNoPacote = temVariante
         ? vol.items.reduce((s, i) => s + (i.bundleSize ?? i.quantity), 0) : 0;
 
-      for (const item of vol.items) {
-        const qnt = temVariante
+      const itensDoPapel = ehEmbalagemDeEspaguete ? vol.items.slice(0, 1) : vol.items;
+      const unica = ehEmbalagemDeEspaguete ? linhaUnicaDoEspaguete(vol.items, vol.category) : null;
+      for (const item of itensDoPapel) {
+        const qnt = unica ? 1 : temVariante
           ? null   // escrita uma vez só, mesclada, logo abaixo
-          : formatarQuantidade(item.quantity, item.bundleSize, item.product.packagingType);
+          : quantidadeNoRomaneio(item);
         let rotuloDestino: string | undefined;
         try { rotuloDestino = item.targetYearKey ? parseSchoolYear(item.targetYearKey).label : undefined; }
         catch { rotuloDestino = undefined; }
-        const nomeBase = nomeComSerieDeDestino(item.product.name, rotuloDestino);
-        const nome = item.variante
+        const nomeBase = nomeDoProdutoNoRomaneio(item.product, rotuloDestino);
+        const nome = item.variante && !unica
           ? nomeComVariante(nomeBase, item.bundleSize ?? item.quantity, item.variante)
           : nomeBase;
         const valores = [
           null, null, null,
           `${prefixo} ${nome}`,
-          item.destination || vol.category,
+          unica && unica.destinos.length > 1
+            ? unica.destino
+            : papelDoDestino(item.destination || vol.category, rotuloDoProfessor(vol.items)),
           categoriaDaCaixa(item.product),
           qnt,
-          item.totalWeight,
+          unica ? unica.peso : item.totalWeight,
           item.product.boxNumber ? `Caixa ${item.product.boxNumber}` : '',
-          formatarRelacao(item.product.ratio, item.destination || vol.category),
-          null
+          unica
+            ? unica.relacao
+            : formatarRelacao(item.product.ratio, item.destination || vol.category, item.product.professorChamadoDe, item.product.relacaoFixa,
+                item.product.packagingType === 'Espaguete' ? undefined : item.bundleSize),
+          unica ? unica.check : null
         ];
         valores.forEach((v, i) => {
           const c = ws.getCell(atual, COL_INI + i);
@@ -444,14 +522,19 @@ export async function montarWorkbook(manifest: Manifest): Promise<ExcelJS.Workbo
           c.border = grade(COL_INI + i);
         });
         ws.getCell(atual, COL_INI + 7).numFmt = '#,##0.000';
-        ws.getRow(atual).height = 15;
+        if (unica) {
+          // Relação em duas linhas e o Check com o nº real de espaguetes.
+          ws.getCell(atual, COL_INI + 9).alignment = { ...centro, wrapText: true };
+          ws.getCell(atual, COL_INI + 10).alignment = { ...centro, wrapText: true };
+        }
+        ws.getRow(atual).height = unica ? 30 : 15;
         atual++;
       }
       const ultima = atual - 1;
       const fixos: [number, any][] = [
         [0, numeroDoVolume(vol)],
-        [1, ROTULO[vol.type] || vol.type],
-        [2, DIMENSOES[vol.type] || vol.dimensions],
+        [1, rotuloDaEmbalagem(vol.type)],
+        [2, ehEmbalagemDeEspaguete ? vol.dimensions : dimensaoDe(vol.type, vol.dimensions)],
         // A QNT entra aqui só quando o volume é UM pacote com variantes dentro:
         // assim ela é escrita uma vez e mesclada, como as três de cima.
         ...(temVariante ? [[6, textoDoPacote(totalNoPacote)] as [number, any]] : [])
@@ -536,14 +619,3 @@ function numeroDoVolume(vol: Volume): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** Alunos agrupados por ano (na ordem já resolvida pelo packing); professor por último. */
-function agruparPorBloco(volumes: Volume[]): Array<[string, Volume[]]> {
-  const blocos: Array<[string, Volume[]]> = [];
-  for (const vol of volumes) {
-    const titulo = vol.category === 'Professor' ? 'Material do professor' : vol.year;
-    const ultimo = blocos[blocos.length - 1];
-    if (ultimo && ultimo[0] === titulo) ultimo[1].push(vol);
-    else blocos.push([titulo, [vol]]);
-  }
-  return blocos;
-}
