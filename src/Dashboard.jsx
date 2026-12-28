@@ -23,6 +23,7 @@ const VEIO_DE_LINK = typeof window !== "undefined" &&
 
 
 const font = "'Circular Std', 'Nunito', 'Helvetica Neue', Arial, sans-serif";
+const TH = { padding: "8px 14px", fontSize: 10, fontWeight: 700, color: "#888", textTransform: "uppercase", whiteSpace: "nowrap" };
 
 const CLUSTER_PT = {
   Diamond: "Diamante",
@@ -939,6 +940,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
   const [editandoGc, setEditandoGc] = useState(null); // id da série em edição
   const [rascunho, setRascunho]     = useState("");
   const [atualizadoEm, setAtualizadoEm] = useState("");
+  const [mostrarProj, setMostrarProj] = useState(false);
 
   function iniciarEdicao(gcId) {
     setEditandoGc(gcId);
@@ -1063,6 +1065,57 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
     const comp = calcularComplementar(projetos[s.gcId] || "", s, e.numSalas);
     if (typeof comp === "number") totalCompGeral += comp;
   }));
+
+  // Projeção por projeto: soma de todas as escolas (respeita a busca), agrupada pelo título do projeto
+  const projecaoLinhas = (() => {
+    const mapa = {};
+    filtrados.forEach(e => e.series.forEach(sr => {
+      const nome = (projDe(sr) || "").trim() || "(sem projeto definido)";
+      const chave = removerAcentos(nome.toLowerCase()).replace(/[^a-z0-9 ]/g, "").trim() || nome;
+      const alunos = sr.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
+      const base   = sr.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0);
+      const comp   = Number(compDe(sr, e)) || 0;
+      const m = mapa[chave] || (mapa[chave] = { nome, introdutorio: !!sr.introNome, escolas: new Set(), alunos: 0, base: 0, comp: 0, prof: 0 });
+      m.escolas.add(e.id);
+      if (!sr.introNome) m.alunos += alunos;
+      m.base += base;
+      m.comp += comp;
+      m.prof += 1;
+    }));
+    return Object.values(mapa)
+      .map(m => ({ ...m, escolas: m.escolas.size }))
+      .sort((x, y) => x.nome.localeCompare(y.nome));
+  })();
+  const projecaoTotais = projecaoLinhas.reduce((t, l) => ({
+    base: t.base + l.base, comp: t.comp + l.comp, prof: t.prof + l.prof,
+  }), { base: 0, comp: 0, prof: 0 });
+
+  async function gerarExcelProjecao() {
+    try {
+      const ExcelJS = (await import("exceljs")).default;
+      const { saveAs } = await import("file-saver");
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet("Projeção por projeto");
+      ws.addRow(["Mundo Maker — Projeção por projeto | MakerLab Oficina"]).font = { bold: true, size: 14 };
+      ws.addRow([`Gerado em ${new Date().toLocaleDateString("pt-BR")}${busca ? ` — filtro: "${busca}"` : ""}`]).font = { italic: true, color: { argb: "FF888888" }, size: 10 };
+      ws.addRow([]);
+      const cab = ws.addRow(["Projeto", "Escolas", "Caixa Base", "Complementar", "Professor", "Total de caixas"]);
+      cab.eachCell(c => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF111111" } }; c.alignment = { horizontal: "center" }; });
+      projecaoLinhas.forEach(l => {
+        const r = ws.addRow([l.nome + (l.introdutorio ? " (Introdutório)" : ""), l.escolas, l.base, l.comp, l.prof, l.base + l.comp + l.prof]);
+        r.eachCell((c, i) => { if (i > 1) c.alignment = { horizontal: "center" }; });
+      });
+      const t = ws.addRow(["TOTAL", "", projecaoTotais.base, projecaoTotais.comp, projecaoTotais.prof, projecaoTotais.base + projecaoTotais.comp + projecaoTotais.prof]);
+      t.eachCell((c, i) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF111111" } }; if (i > 1) c.alignment = { horizontal: "center" }; });
+      ws.columns.forEach((c, i) => { c.width = i === 0 ? 34 : 16; });
+      const buffer = await wb.xlsx.writeBuffer();
+      saveAs(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+        `Projecao_por_projeto_${new Date().toLocaleDateString("pt-BR").replace(/\//g, "-")}.xlsx`);
+    } catch (e) {
+      console.error(e);
+      alert("Erro ao gerar Excel: " + e.message);
+    }
+  }
 
   function gerarPlanilha() {
     const headerCols = TURMA_LABELS.slice(0, maxTurmas).map(l =>
@@ -1228,6 +1281,68 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
         </div>
       </div>
 
+      {mostrarProj && (
+        <div onClick={() => setMostrarProj(false)}
+          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+          <div onClick={e => e.stopPropagation()}
+            style={{ background: "#fff", borderRadius: 10, width: "100%", maxWidth: 860, maxHeight: "90vh", display: "flex", flexDirection: "column", overflow: "hidden", fontFamily: font }}>
+            <div style={{ background: "#111", padding: "14px 24px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "#fff", textTransform: "uppercase", letterSpacing: 1.5 }}>Projeção por projeto</div>
+                <div style={{ fontSize: 11, color: "#aaa", marginTop: 2 }}>
+                  {filtrados.length} escola(s){busca ? ` — filtro: "${busca}"` : " — todas"} · soma por título do projeto
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={gerarExcelProjecao}
+                  style={{ background: "#39DF18", color: "#000", border: "none", borderRadius: 4, padding: "7px 16px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer" }}>Excel</button>
+                <button onClick={() => setMostrarProj(false)}
+                  style={{ background: "#333", color: "#fff", border: "none", borderRadius: 4, padding: "7px 16px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer" }}>Fechar</button>
+              </div>
+            </div>
+            <div style={{ overflow: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead>
+                  <tr style={{ background: "#f5f5f5", position: "sticky", top: 0 }}>
+                    <th style={{ ...TH, textAlign: "left" }}>Projeto</th>
+                    <th style={{ ...TH, textAlign: "center" }}>Escolas</th>
+                    <th style={{ ...TH, textAlign: "right", color: "#39DF18", fontStyle: "italic" }}>Caixa base</th>
+                    <th style={{ ...TH, textAlign: "right", color: "#FFA300", fontStyle: "italic" }}>Complementar</th>
+                    <th style={{ ...TH, textAlign: "right" }}>Professor</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {projecaoLinhas.length === 0 && (
+                    <tr><td colSpan={5} style={{ padding: 28, textAlign: "center", color: "#aaa" }}>Nenhum projeto para somar.</td></tr>
+                  )}
+                  {projecaoLinhas.map((l, i) => (
+                    <tr key={l.nome} style={{ borderTop: "1px solid #f0f0f0", background: i % 2 === 0 ? "#fff" : "#fafafa" }}>
+                      <td style={{ padding: "8px 14px", fontWeight: 600, color: "#111" }}>
+                        {l.nome}
+                        {l.introdutorio && <span style={{ marginLeft: 8, fontSize: 9, fontWeight: 800, letterSpacing: ".05em", color: "#0B6BCB", background: "#E8F1FB", borderRadius: 3, padding: "2px 6px" }}>INTRODUTÓRIO</span>}
+                      </td>
+                      <td style={{ padding: "8px 14px", textAlign: "center", color: "#666" }}>{l.escolas}</td>
+                      <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 800, color: "#1a8a00", background: "#f3fbf1" }}>{l.base.toLocaleString("pt-BR")}</td>
+                      <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 800, color: "#b36f00", background: "#fff7ec" }}>{l.comp.toLocaleString("pt-BR")}</td>
+                      <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 700, color: "#333" }}>{l.prof.toLocaleString("pt-BR")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr style={{ background: "#111", color: "#fff" }}>
+                    <td style={{ padding: "10px 14px", fontWeight: 800 }}>TOTAL</td>
+                    <td />
+                    <td style={{ padding: "10px 14px", textAlign: "right", fontWeight: 800, color: "#39DF18" }}>{projecaoTotais.base.toLocaleString("pt-BR")}</td>
+                    <td style={{ padding: "10px 14px", textAlign: "right", fontWeight: 800, color: "#FFA300" }}>{projecaoTotais.comp.toLocaleString("pt-BR")}</td>
+                    <td style={{ padding: "10px 14px", textAlign: "right", fontWeight: 800 }}>{projecaoTotais.prof.toLocaleString("pt-BR")}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {loading ? (
         <div style={{ textAlign: "center", padding: 60, color: "#aaa", fontSize: 15 }}>Carregando...</div>
       ) : (
@@ -1257,6 +1372,10 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
               <div style={{ display: "flex", gap: 10 }}>
                 <input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar escola..."
                   style={{ padding: "7px 12px", borderRadius: 4, border: "none", fontSize: 13, fontFamily: font, width: 200 }} />
+                <button onClick={() => setMostrarProj(true)} title="Soma por título de projeto: caixa base, complementar e professor"
+                  style={{ background: "#FFA300", color: "#000", border: "none", borderRadius: 4, padding: "7px 16px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer", whiteSpace: "nowrap" }}>
+                  Projeção por projeto
+                </button>
                 <button onClick={gerarPlanilha} title="Abre a planilha para imprimir ou salvar como PDF"
                   style={{ background: "#e53935", color: "#fff", border: "none", borderRadius: 4, padding: "7px 16px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer", whiteSpace: "nowrap" }}>
                   PDF
