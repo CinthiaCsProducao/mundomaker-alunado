@@ -1955,7 +1955,9 @@ export default function Dashboard() {
   const [busca, setBusca]               = useState("");
   const [ordenar, setOrdenar]           = useState("nome");
   const [escolaSelecionada, setEscolaSelecionada] = useState(null);
-  const [view, setView]                 = useState("dashboard");
+  // A tela aberta fica guardada na aba do navegador: atualizar a página (F5) não volta para o início
+  const [viewSalva, setViewSalva]         = useState(() => { try { return sessionStorage.getItem("facilite:view") || "dashboard"; } catch { return "dashboard"; } });
+  const setView = useCallback((v) => { setViewSalva(v); try { sessionStorage.setItem("facilite:view", v); } catch { /* sem armazenamento: segue sem lembrar */ } }, []);
   const [cicloAtivo, setCicloAtivo]     = useState(null);
   const [ciclosHist, setCiclosHist]     = useState([]);
   const [modalCiclo, setModalCiclo]     = useState(false);
@@ -2404,6 +2406,9 @@ export default function Dashboard() {
       { id: "lgpd", label: "LGPD e auditoria", show: isAdmin },
     ] },
   ].map(g => ({ ...g, itens: g.itens.filter(i => i.show) })).filter(g => g.itens.length > 0);
+  // só abre a tela lembrada se a pessoa ainda tem acesso a ela; senão, volta ao início
+  const viewsPermitidas = new Set(itensMenu.flatMap(g => g.itens).filter(i => i.show).map(i => i.id));
+  const view = viewsPermitidas.has(viewSalva) || (viewSalva === "dashboard") ? viewSalva : "dashboard";
   const itemAtual = itensMenu.flatMap(g => g.itens).find(i => i.id === view);
 
   return (
