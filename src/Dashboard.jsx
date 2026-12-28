@@ -6,6 +6,7 @@ import CortesDashboard from "./CortesDashboard";
 import RomaneioTab from "./romaneio-tab";
 import HistoricoRomaneios from "./HistoricoRomaneios";
 import HistoricoEtiquetas from "./HistoricoEtiquetas";
+import Compras from "./Compras";
 import { registrarEtiqueta, armazenamentoEtiquetas } from "./etiquetasApi";
 import PopsDocumentos from "./PopsDocumentos";
 import Familias from "./Familias";
@@ -2384,6 +2385,9 @@ export default function Dashboard() {
       { id: "etiquetas", label: "Etiquetas", show: !!(perm.etiquetas || isAdmin) },
       { id: "histetiquetas", label: "Hist. Etiquetas", show: !!(perm.etiquetasHistorico || isAdmin) },
     ] },
+    { grupo: "Compras", itens: [
+      { id: "compras", label: "Compras", show: !!(perm.compras || isAdmin) },
+    ] },
     { grupo: "Cadastros", itens: [
       { id: "baseescolas", label: "Base Escolas", show: !!perm.baseEscolas || !!perm.baseEscolasRelatos },
       { id: "pops", label: "POPs", show: true },
@@ -2539,6 +2543,11 @@ export default function Dashboard() {
             </Suspense>
           </div>
         </div>
+      )}
+
+      {view === "compras" && (perm.compras || isAdmin) && (
+        <Compras onVoltar={() => setView("dashboard")} usuario={equipeLogada?.email || ""} nome={equipeLogada?.equipe}
+          podeAprovar={!!(perm.comprasAprovar || isAdmin)} />
       )}
 
       {view === "histetiquetas" && (perm.etiquetasHistorico || isAdmin) && (

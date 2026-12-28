@@ -12,6 +12,8 @@ const PERMISSOES_LABELS = [
   { key: "projecao",     label: "Projeção de Material" },
   { key: "baseEscolas",  label: "Base de Escolas" },
   { key: "baseEscolasRelatos", label: "Base de Escolas: acesso limitado (edita só Reuniões e Histórico)" },
+  { key: "compras", label: "Compras (quadro de cotações e compras)" },
+  { key: "comprasAprovar", label: "Compras: aprovar e liberar a compra (gestor)" },
   { key: "etiquetas", label: "Etiquetas (imprimir etiquetas na Zebra)" },
   { key: "etiquetasHistorico", label: "Histórico de Etiquetas (ver quem imprimiu e quantidades)" },
   { key: "conferencia",  label: "Conferência Facilite (separação por código de barras)" },
@@ -37,7 +39,7 @@ function msgErroEmail(error) {
     : error.message;
 }
 
-const PERM_VAZIO = { historico:false, escolas:false, inspiramaker:false, projecao:false, baseEscolas:false, baseEscolasRelatos:false, conferencia:false, etiquetas:false, etiquetasHistorico:false, familias:false, cursoMaker:false, cmProfessor:false, mapeamentos:false, admin:false, popsAreas:[], chamadaEscolas:[] };
+const PERM_VAZIO = { historico:false, escolas:false, inspiramaker:false, projecao:false, baseEscolas:false, baseEscolasRelatos:false, conferencia:false, etiquetas:false, etiquetasHistorico:false, compras:false, comprasAprovar:false, familias:false, cursoMaker:false, cmProfessor:false, mapeamentos:false, admin:false, popsAreas:[], chamadaEscolas:[] };
 
 // Áreas dos POPs. Valor "*" = todas. Usuário antigo (sem o campo) = todas.
 const AREAS_POPS = ["CS", "Pedagógico", "Financeiro", "Produção", "Diretoria", "Comercial", "Núcleo Técnico"];
