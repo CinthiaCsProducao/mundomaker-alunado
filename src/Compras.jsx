@@ -15,6 +15,10 @@ const brl = (v) => (v === null || v === undefined || v === "" || Number.isNaN(Nu
   ? "—" : Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const numFmt = (v) => (v === null || v === undefined || v === "") ? "—" : Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 const dataBR = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("pt-BR") : "—");
+const dias = (iso) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : 0);
+const corParado = (d) => (d >= 14 ? "#c62828" : d >= 7 ? "#e08600" : "#777");
+const rotuloDias = (d) => (d === 0 ? "hoje" : d === 1 ? "1 dia" : `${d} dias`);
+const nomeFase = (id) => (COLUNAS.find((c) => c.id === id) || {}).label || id || "—";
 const COTACAO_VAZIA = () => ({ fornecedor: "", link: "", valor_unit: "", qtd: "", frete: "", prazo: "" });
 
 // Melhor cotação = menor (valor unitário × quantidade + frete) entre as preenchidas
@@ -39,6 +43,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
   const [aberto, setAberto] = useState(null);
   const [importando, setImportando] = useState(false);
   const [arrastando, setArrastando] = useState(null);
+  const [aba, setAba] = useState("quadro");
 
   const carregar = useCallback(async () => {
     setCarregando(true); setErro("");
@@ -103,8 +108,17 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
         </div>
       </div>
 
+      <div style={{ display: "flex", gap: 4, marginBottom: 14, borderBottom: "2px solid #ddd" }}>
+        {[["quadro", "Quadro"], ["dashboard", "Dashboard"], ["arquivos", "Arquivos do PPI"]].map(([id, rot]) => (
+          <button key={id} onClick={() => setAba(id)}
+            style={{ background: aba === id ? "#111" : "transparent", color: aba === id ? "#39DF18" : "#555", border: "none", borderRadius: "6px 6px 0 0", padding: "8px 18px", fontWeight: 800, fontSize: 13, fontFamily: font, cursor: "pointer" }}>{rot}</button>
+        ))}
+      </div>
+
       {erro && <div style={{ color: "#c00", marginBottom: 12 }}>{erro}</div>}
-      {carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : (
+      {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "dashboard" ? (
+        <DashboardCompras cards={cards} onAbrir={setAberto} />
+      ) : (
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${COLUNAS.length}, minmax(230px, 1fr))`, gap: 12, overflowX: "auto", alignItems: "start" }}>
           {COLUNAS.map((col) => {
             const lista = filtrados.filter((c) => c.status === col.id);
@@ -130,7 +144,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
           onFechar={() => setAberto(null)} onSalvar={salvarCampos} onMover={mover} />
       )}
       {importando && (
-        <ImportarPPI usuario={usuario} onFechar={() => setImportando(false)} onConcluir={() => { setImportando(false); carregar(); }} />
+        <ImportarPPI usuario={usuario} nome={nome} onFechar={() => setImportando(false)} onConcluir={() => { setImportando(false); carregar(); }} />
       )}
     </div>
   );
@@ -146,6 +160,10 @@ function CardResumo({ c, onAbrir, onArrastar }) {
       <div style={{ fontWeight: 700, color: "#111", fontSize: 13, lineHeight: 1.25, marginBottom: 6 }}>{c.nome}</div>
       <div style={{ color: "#444" }}>Comprar: <b>{numFmt(c.qtd_com_10)} {c.unidade}</b> <span style={{ color: "#999" }}>(+10%)</span></div>
       <div style={{ color: "#444" }}>Necessário até: <b>{dataBR(c.data_necessaria)}</b></div>
+      <div style={{ marginTop: 6, paddingTop: 5, borderTop: "1px dashed #e5e5e5", fontSize: 11, color: "#777" }}>
+        Aberto há <b>{rotuloDias(dias(c.criado_em))}</b>
+        {c.status !== "recebido" && <> · nesta fase há <b style={{ color: corParado(dias(c.fase_desde)) }}>{rotuloDias(dias(c.fase_desde))}</b></>}
+      </div>
       {melhor && <div style={{ marginTop: 6, background: "#e8f9e3", color: "#1a8a00", borderRadius: 4, padding: "3px 6px", fontWeight: 700 }}>Melhor: {brl(melhor.geral)} · {forn}</div>}
       <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
         {c.aprovado_em && <span style={{ background: "#111", color: "#39DF18", borderRadius: 3, padding: "1px 6px", fontSize: 10, fontWeight: 800 }}>✔ APROVADO</span>}
@@ -178,6 +196,13 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
     cotacoes: (card.cotacoes && card.cotacoes.length ? card.cotacoes : [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()]),
   }));
   const [salvando, setSalvando] = useState(false);
+  const [movs, setMovs] = useState([]);
+  useEffect(() => {
+    let vivo = true;
+    supabase.from("compras_movimentos").select("*").eq("card_id", card.id).order("em", { ascending: true })
+      .then(({ data }) => { if (vivo) setMovs(data || []); });
+    return () => { vivo = false; };
+  }, [card.id, card.status]);
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
   const setCot = (i, k, v) => setF((x) => ({ ...x, cotacoes: x.cotacoes.map((c, j) => (j === i ? { ...c, [k]: v } : c)) }));
   const qNec = parseFloat(f.qtd_necessaria) || 0;
@@ -215,6 +240,10 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
           <div>
             <div style={{ fontSize: 10, color: "#aaa" }}>{card.grupo} · #MTR{card.mtr_id} · {card.ppi_nome}</div>
             <div style={{ fontSize: 18, fontWeight: 800 }}>{card.nome}</div>
+            <div style={{ fontSize: 12, color: "#ccc", marginTop: 4 }}>
+              Aberto há <b style={{ color: "#fff" }}>{rotuloDias(dias(card.criado_em))}</b> (desde {new Date(card.criado_em).toLocaleDateString("pt-BR")})
+              {card.status !== "recebido" && <> · na fase <b style={{ color: "#fff" }}>{nomeFase(card.status)}</b> há <b style={{ color: dias(card.fase_desde) >= 7 ? "#FFA300" : "#39DF18" }}>{rotuloDias(dias(card.fase_desde))}</b></>}
+            </div>
           </div>
           <button onClick={onFechar} style={{ background: "none", border: "none", color: "#fff", fontSize: 22, cursor: "pointer" }}>×</button>
         </div>
@@ -318,6 +347,17 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
             <textarea value={f.comparativo} onChange={(e) => set("comparativo", e.target.value)} rows={3} style={{ ...inp, resize: "vertical" }} placeholder="Por que esta opção? Qualidade, prazo, risco…" />
           </Campo>
 
+          {movs.length > 0 && (
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", color: "#111", marginBottom: 6 }}>Histórico de fases</div>
+              <div style={{ fontSize: 12, color: "#555", display: "flex", flexDirection: "column", gap: 2 }}>
+                {movs.map((m) => (
+                  <div key={m.id}>{new Date(m.em).toLocaleString("pt-BR")} — {m.de ? `${nomeFase(m.de)} → ` : "criado em "}<b>{nomeFase(m.para)}</b>{m.por ? ` · ${m.por}` : ""}</div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", borderTop: "1px solid #eee", paddingTop: 14 }}>
             <Campo rotulo="Status da compra" largura="0 1 240px">
               <select value={card.status} onChange={(e) => onMover(card, e.target.value).then(onFechar)} style={inp}>
@@ -343,7 +383,8 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
   );
 }
 
-function ImportarPPI({ usuario, onFechar, onConcluir }) {
+function ImportarPPI({ usuario, nome, onFechar, onConcluir }) {
+  const [arquivo, setArquivo] = useState(null);
   const [ppi, setPpi] = useState(null);
   const [erro, setErro] = useState("");
   const [qtd, setQtd] = useState(5);
@@ -354,6 +395,7 @@ function ImportarPPI({ usuario, onFechar, onConcluir }) {
   async function lerArquivo(file) {
     setErro(""); setPpi(null); setMsg("");
     if (!file) return;
+    setArquivo(file);
     try {
       const html = await file.text();
       const doc = new DOMParser().parseFromString(html, "text/html");
@@ -365,12 +407,24 @@ function ImportarPPI({ usuario, onFechar, onConcluir }) {
   async function criar() {
     setOcupado(true); setMsg(""); setErro("");
     try {
-      const { data: ja, error: e1 } = await supabase.from("compras_cards").select("mtr_id").eq("ppi_nome", ppi.titulo);
+      // não duplica: insumo que já tem card em andamento (qualquer PPI) ou card deste mesmo PPI
+      const { data: ja, error: e1 } = await supabase.from("compras_cards").select("mtr_id, ppi_nome, status");
       if (e1) throw new Error(e1.message);
-      const existentes = new Set((ja || []).map((x) => x.mtr_id));
+      const existentes = new Set((ja || []).filter((x) => x.status !== "recebido" || x.ppi_nome === ppi.titulo).map((x) => x.mtr_id));
       const novos = vermelhos.filter((i) => !existentes.has(i.mtr_id));
       const escolhidos = todos ? novos : novos.slice(0, Math.max(1, parseInt(qtd, 10) || 5));
-      if (escolhidos.length === 0) { setMsg("Todos os insumos em vermelho deste PPI já têm card."); setOcupado(false); return; }
+      if (escolhidos.length === 0) { setMsg("Todos os insumos em vermelho deste arquivo já têm card em andamento."); setOcupado(false); return; }
+
+      // guarda o arquivo e registra no histórico
+      const seguro = (arquivo.name || "ppi.html").replace(/[^a-zA-Z0-9._-]/g, "_");
+      const caminho = `${Date.now()}_${seguro}`;
+      const up = await supabase.storage.from("compras-ppi").upload(caminho, arquivo, { contentType: "text/html" });
+      if (up.error) throw new Error("Não consegui guardar o arquivo: " + up.error.message);
+      const { data: reg, error: e2 } = await supabase.from("compras_ppi_uploads").insert({
+        nome_arquivo: arquivo.name, ppi_nome: ppi.titulo, arquivo_path: caminho, enviado_por_email: usuario, enviado_por_nome: nome || usuario,
+        total_projetos: ppi.projetos.length, total_insumos: ppi.insumos.length, total_vermelhos: vermelhos.length,
+      }).select().single();
+      if (e2) throw new Error(e2.message);
       const linhas = escolhidos.map((i) => {
         const nec = qtdNecessaria(i.saldo_pos);
         return {
@@ -381,11 +435,12 @@ function ImportarPPI({ usuario, onFechar, onConcluir }) {
           estoque: i.estoque, reserva: i.reserva, saldo_pos: i.saldo_pos,
           projetos: projetosDoInsumo(i.nome, ppi.projetos),
           cotacoes: [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()],
-          criado_por: usuario,
+          criado_por: usuario, ppi_upload_id: reg.id,
         };
       });
       const { error } = await supabase.from("compras_cards").insert(linhas);
       if (error) throw new Error(error.message);
+      await supabase.from("compras_ppi_uploads").update({ cards_criados: linhas.length }).eq("id", reg.id);
       onConcluir();
     } catch (e) { setErro(e.message); }
     setOcupado(false);
@@ -421,6 +476,160 @@ function ImportarPPI({ usuario, onFechar, onConcluir }) {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ArquivosPPI() {
+  const [lista, setLista] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState("");
+  useEffect(() => {
+    let vivo = true;
+    supabase.from("compras_ppi_uploads").select("*").order("enviado_em", { ascending: false }).then(({ data, error }) => {
+      if (!vivo) return;
+      if (error) setErro("Erro ao carregar: " + error.message);
+      setLista(data || []); setCarregando(false);
+    });
+    return () => { vivo = false; };
+  }, []);
+  async function baixar(u) {
+    const { data, error } = await supabase.storage.from("compras-ppi").createSignedUrl(u.arquivo_path, 600, { download: u.nome_arquivo });
+    if (error) { alert("Não foi possível baixar: " + error.message); return; }
+    window.open(data.signedUrl, "_blank");
+  }
+  const th = { padding: "8px 12px", textAlign: "left", fontSize: 10, fontWeight: 700, color: "#888", textTransform: "uppercase" };
+  const td = { padding: "8px 12px", fontSize: 13, borderTop: "1px solid #f0f0f0" };
+  if (carregando) return <div style={{ color: "#888", padding: 30 }}>Carregando…</div>;
+  return (
+    <div style={{ background: "#fff", borderRadius: 8, overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,.1)" }}>
+      {erro && <div style={{ color: "#c00", padding: 12 }}>{erro}</div>}
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead><tr style={{ background: "#fafafa" }}>
+          {["Enviado em", "Quem enviou", "PPI", "Arquivo", "Projetos", "Insumos", "Em vermelho", "Cards criados", ""].map((h) => <th key={h} style={th}>{h}</th>)}
+        </tr></thead>
+        <tbody>
+          {lista.length === 0 && <tr><td colSpan={9} style={{ ...td, textAlign: "center", color: "#aaa", padding: 30 }}>Nenhum arquivo enviado ainda. Use “Importar PPI”.</td></tr>}
+          {lista.map((u) => (
+            <tr key={u.id}>
+              <td style={{ ...td, whiteSpace: "nowrap" }}>{new Date(u.enviado_em).toLocaleString("pt-BR")}</td>
+              <td style={td}>{u.enviado_por_nome || u.enviado_por_email}</td>
+              <td style={td}>{u.ppi_nome}</td>
+              <td style={td}>{u.nome_arquivo}</td>
+              <td style={td}>{u.total_projetos}</td>
+              <td style={td}>{u.total_insumos}</td>
+              <td style={{ ...td, color: "#c00", fontWeight: 700 }}>{u.total_vermelhos}</td>
+              <td style={{ ...td, fontWeight: 700 }}>{u.cards_criados}</td>
+              <td style={td}><button onClick={() => baixar(u)} style={{ background: "#111", color: "#39DF18", border: "none", borderRadius: 4, padding: "5px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: font }}>⬇ Baixar</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function valorEstimado(c) {
+  const { melhor } = analisarCotacoes(c.cotacoes);
+  if (melhor) return { v: melhor.geral, cotado: true };
+  const u = parseFloat(c.ultimo_valor);
+  return { v: u > 0 ? u * (parseFloat(c.qtd_com_10) || 0) : 0, cotado: false };
+}
+
+function DashboardCompras({ cards, onAbrir }) {
+  const [limite, setLimite] = useState(7);
+  const abertos = cards.filter((c) => c.status !== "recebido");
+  const recebidos = cards.filter((c) => c.status === "recebido");
+  const parados = abertos.filter((c) => c.status !== "comprado" && dias(c.fase_desde) >= limite);
+  const hoje = new Date().toISOString().slice(0, 10);
+  const atrasados = abertos.filter((c) => !["comprado"].includes(c.status) && c.data_necessaria && c.data_necessaria < hoje);
+  const semCotacao = cards.filter((c) => ["cotar", "cotacao"].includes(c.status) && !analisarCotacoes(c.cotacoes).melhor);
+  const somaEst = (lista) => lista.reduce((t, c) => t + valorEstimado(c).v, 0);
+  const cicloMedio = recebidos.length ? recebidos.reduce((t, c) => t + (new Date(c.atualizado_em) - new Date(c.criado_em)) / 86400000, 0) / recebidos.length : null;
+  const maxQtd = Math.max(1, ...COLUNAS.map((col) => cards.filter((c) => c.status === col.id).length));
+  const grupos = [...new Set(cards.map((c) => c.grupo || "—"))].sort();
+  const maisAntigos = [...abertos].filter((c) => c.status !== "comprado").sort((a, b) => dias(b.fase_desde) - dias(a.fase_desde)).slice(0, 10);
+
+  const tile = (valor, rot, cor, fundo) => (
+    <div style={{ background: fundo || "#fff", borderRadius: 8, padding: "16px 20px", boxShadow: "0 1px 3px rgba(0,0,0,.1)" }}>
+      <div style={{ fontSize: 30, fontWeight: 800, color: cor || "#111", lineHeight: 1 }}>{valor}</div>
+      <div style={{ fontSize: 11, color: fundo ? "#333" : "#888", textTransform: "uppercase", marginTop: 4 }}>{rot}</div>
+    </div>
+  );
+  const caixa = { background: "#fff", borderRadius: 8, padding: 18, boxShadow: "0 1px 3px rgba(0,0,0,.1)" };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 12 }}>
+        {tile(cards.length, "Itens no total", "#39DF18", "#111")}
+        {tile(abertos.length, "Em andamento")}
+        {tile(cards.filter((c) => c.status === "aprovacao").length, "Aguardando aprovação", "#000", "#FFA300")}
+        {tile(cards.filter((c) => c.status === "aprovado").length, "Aprovados para comprar")}
+        {tile(parados.length, `Parados há ${limite}+ dias`, parados.length ? "#c62828" : "#111")}
+        {tile(atrasados.length, "Passou da data necessária", atrasados.length ? "#c62828" : "#111")}
+        {tile(semCotacao.length, "Sem cotação preenchida")}
+        {tile(brl(somaEst(abertos)), "Valor estimado em andamento")}
+        {tile(cicloMedio === null ? "—" : `${cicloMedio.toFixed(1).replace(".", ",")} d`, "Tempo médio até receber")}
+      </div>
+
+      <div style={caixa}>
+        <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", marginBottom: 12 }}>Itens por fase</div>
+        {COLUNAS.map((col) => {
+          const lista = cards.filter((c) => c.status === col.id);
+          const media = lista.length ? lista.reduce((t, c) => t + dias(c.fase_desde), 0) / lista.length : 0;
+          return (
+            <div key={col.id} style={{ display: "grid", gridTemplateColumns: "170px 1fr 230px", gap: 12, alignItems: "center", marginBottom: 8, fontSize: 13 }}>
+              <div style={{ fontWeight: 700 }}>{col.label}</div>
+              <div style={{ background: "#eee", borderRadius: 4, height: 18 }}>
+                <div style={{ width: `${(lista.length / maxQtd) * 100}%`, background: col.cor, height: 18, borderRadius: 4, minWidth: lista.length ? 6 : 0 }} />
+              </div>
+              <div style={{ color: "#555" }}><b style={{ color: "#111" }}>{lista.length}</b> item(ns) · {brl(somaEst(lista))}{lista.length > 0 && col.id !== "recebido" ? ` · média ${media.toFixed(1).replace(".", ",")} d na fase` : ""}</div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(380px, 1fr))", gap: 16 }}>
+        <div style={caixa}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase" }}>Parados há mais tempo na fase</div>
+            <select value={limite} onChange={(e) => setLimite(parseInt(e.target.value, 10))} style={{ fontSize: 12, padding: "3px 6px" }}>
+              {[3, 7, 14, 30].map((n) => <option key={n} value={n}>alerta: {n}+ dias</option>)}
+            </select>
+          </div>
+          {maisAntigos.length === 0 && <div style={{ color: "#aaa", fontSize: 13 }}>Nada em andamento.</div>}
+          {maisAntigos.map((c) => (
+            <div key={c.id} onClick={() => onAbrir(c.id)} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "6px 0", borderTop: "1px solid #f0f0f0", fontSize: 13, cursor: "pointer" }}>
+              <span><b>{c.nome}</b> <span style={{ color: "#999" }}>· {nomeFase(c.status)}</span></span>
+              <span style={{ fontWeight: 800, color: corParado(dias(c.fase_desde)), whiteSpace: "nowrap" }}>{rotuloDias(dias(c.fase_desde))}</span>
+            </div>
+          ))}
+        </div>
+
+        <div style={caixa}>
+          <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", marginBottom: 10 }}>Por grupo de insumo</div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead><tr style={{ color: "#888", fontSize: 10, textTransform: "uppercase" }}>
+                <th style={{ textAlign: "left", padding: 4 }}>Grupo</th>
+                {COLUNAS.map((col) => <th key={col.id} title={col.label} style={{ padding: 4, color: col.cor }}>●</th>)}
+                <th style={{ padding: 4 }}>Total</th>
+              </tr></thead>
+              <tbody>
+                {grupos.map((g) => (
+                  <tr key={g} style={{ borderTop: "1px solid #f0f0f0" }}>
+                    <td style={{ padding: 4, fontWeight: 600 }}>{g}</td>
+                    {COLUNAS.map((col) => <td key={col.id} style={{ padding: 4, textAlign: "center", color: "#444" }}>{cards.filter((c) => (c.grupo || "—") === g && c.status === col.id).length || "·"}</td>)}
+                    <td style={{ padding: 4, textAlign: "center", fontWeight: 800 }}>{cards.filter((c) => (c.grupo || "—") === g).length}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ fontSize: 10, color: "#999", marginTop: 6 }}>Colunas na ordem das fases: {COLUNAS.map((c) => c.label).join(" → ")}.</div>
+        </div>
+      </div>
+      <div style={{ fontSize: 11, color: "#999" }}>Valor estimado = melhor cotação com frete; sem cotação, usa o valor da última compra × quantidade com 10%.</div>
     </div>
   );
 }
