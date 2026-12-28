@@ -67,7 +67,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
   const grupos = useMemo(() => [...new Set(cards.map((c) => c.grupo).filter(Boolean))].sort(), [cards]);
   const filtrados = useMemo(() => {
     const q = busca.trim().toLowerCase();
-    return cards.filter((c) => (!grupo || c.grupo === grupo) && (!q || (c.nome || "").toLowerCase().includes(q) || (c.mtr_id || "").includes(q)));
+    return cards.filter((c) => (!grupo || c.grupo === grupo) && (!q || (c.nome || "").toLowerCase().includes(q) || (c.nome_fantasia || "").toLowerCase().includes(q) || (c.mtr_id || "").includes(q)));
   }, [cards, busca, grupo]);
 
   async function salvarCampos(id, campos) {
@@ -82,7 +82,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
     const alvo = fases.find((f) => f.id === status) || {};
     if (alvo.libera_aprovacao && !card.aprovado_em) {
       if (!podeAprovar) { alert("Só o gestor pode aprovar a compra."); return; }
-      if (!window.confirm(`Aprovar a compra de "${card.nome}"?`)) return;
+      if (!window.confirm(`Aprovar a compra de "${card.nome_fantasia || card.nome}"?`)) return;
       try { await salvarCampos(card.id, { status, aprovado_por: nome || usuario, aprovado_em: new Date().toISOString() }); } catch (e) { alert(e.message); }
       return;
     }
@@ -139,7 +139,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
               <div key={col.id}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={() => { const c = cards.find((x) => x.id === arrastando); setArrastando(null); if (c) mover(c, col.id); }}
-                style={{ background: "#ebecf0", borderRadius: 8, padding: 8, minHeight: 200 }}>
+                style={{ background: "#ebecf0", borderRadius: 8, padding: 8, minHeight: 200, minWidth: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 6px 10px", fontSize: 12, fontWeight: 800, color: "#333", textTransform: "uppercase", letterSpacing: ".04em" }}>
                   <span style={{ width: 10, height: 10, borderRadius: 10, background: col.cor }} />
                   {col.label}
@@ -172,9 +172,17 @@ function CardResumo({ c, fases, onAbrir, onArrastar }) {
   const forn = melhor ? (c.cotacoes[melhor.i].fornecedor || `Cotação ${melhor.i + 1}`) : null;
   return (
     <div draggable onDragStart={onArrastar} onClick={onAbrir}
-      style={{ background: "#fff", borderRadius: 6, padding: "10px 12px", marginBottom: 8, boxShadow: "0 1px 2px rgba(0,0,0,.15)", cursor: "pointer", fontSize: 12 }}>
+      style={{ background: "#fff", borderRadius: 6, padding: "10px 12px", marginBottom: 8, boxShadow: "0 1px 2px rgba(0,0,0,.15)", cursor: "pointer", fontSize: 12, overflow: "hidden", overflowWrap: "anywhere", minWidth: 0 }}>
       <div style={{ fontSize: 10, color: "#999", marginBottom: 2 }}>{c.grupo || "—"} · {refCard(c)}</div>
-      <div style={{ fontWeight: 700, color: "#111", fontSize: 13, lineHeight: 1.25, marginBottom: 6 }}>{c.nome}</div>
+      <div title={c.nome} style={{ fontWeight: 700, color: "#111", fontSize: 13, lineHeight: 1.25, marginBottom: 4, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{c.nome_fantasia || c.nome}</div>
+      {(c.projetos || []).length > 0 && (
+        <div style={{ display: "flex", gap: 3, flexWrap: "wrap", marginBottom: 6 }}>
+          {c.projetos.slice(0, 4).map((p) => (
+            <span key={p.titulo} title={p.titulo} style={{ background: "#E8F1FB", color: "#0B6BCB", borderRadius: 3, padding: "0 5px", fontSize: 9, fontWeight: 800, lineHeight: "15px", maxWidth: 110, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.titulo}</span>
+          ))}
+          {c.projetos.length > 4 && <span style={{ background: "#eee", color: "#666", borderRadius: 3, padding: "0 5px", fontSize: 9, fontWeight: 800, lineHeight: "15px" }}>+{c.projetos.length - 4}</span>}
+        </div>
+      )}
       <div style={{ color: "#444" }}>Comprar: <b>{numFmt(c.qtd_com_10)} {c.unidade}</b> <span style={{ color: "#999" }}>(+10%)</span></div>
       <div style={{ color: "#444" }}>Necessário até: <b>{dataBR(c.data_necessaria)}</b></div>
       <div style={{ marginTop: 6, paddingTop: 5, borderTop: "1px dashed #e5e5e5", fontSize: 11, color: "#777" }}>
@@ -184,7 +192,6 @@ function CardResumo({ c, fases, onAbrir, onArrastar }) {
       {melhor && <div style={{ marginTop: 6, background: "#e8f9e3", color: "#1a8a00", borderRadius: 4, padding: "3px 6px", fontWeight: 700 }}>Melhor: {brl(melhor.geral)} · {forn}</div>}
       <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
         {c.aprovado_em && <span style={{ background: "#111", color: "#39DF18", borderRadius: 3, padding: "1px 6px", fontSize: 10, fontWeight: 800 }}>✔ APROVADO</span>}
-        {(c.projetos || []).length > 0 && <span style={{ background: "#E8F1FB", color: "#0B6BCB", borderRadius: 3, padding: "1px 6px", fontSize: 10, fontWeight: 800 }}>{c.projetos.length} projeto(s)</span>}
       </div>
     </div>
   );
@@ -205,6 +212,7 @@ function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMov
   const faseAprova = (fases.find((x) => x.libera_aprovacao) || fases.find((x) => x.exige_aprovacao) || {}).id;
   const faseEspera = (fases.find((x) => x.espera_aprovacao) || fases[0] || {}).id;
   const [f, setF] = useState(() => ({
+    nome_fantasia: card.nome_fantasia || "",
     especificacao: card.especificacao || "",
     qtd_necessaria: card.qtd_necessaria ?? 0,
     unidade: card.unidade || "",
@@ -234,7 +242,7 @@ function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMov
     setSalvando(true);
     try {
       await onSalvar(card.id, {
-        especificacao: f.especificacao, qtd_necessaria: qNec, qtd_com_10: q10, unidade: f.unidade,
+        nome_fantasia: f.nome_fantasia.trim() || null, especificacao: f.especificacao, qtd_necessaria: qNec, qtd_com_10: q10, unidade: f.unidade,
         data_necessaria: f.data_necessaria || null, link: f.link, ultimo_valor: f.ultimo_valor === "" ? null : parseFloat(f.ultimo_valor),
         comparativo: f.comparativo, cotacoes: f.cotacoes,
       });
@@ -259,7 +267,8 @@ function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMov
         <div style={{ background: "#111", color: "#fff", padding: "14px 22px", display: "flex", justifyContent: "space-between", gap: 12 }}>
           <div>
             <div style={{ fontSize: 10, color: "#aaa" }}>{card.grupo || "—"} · {refCard(card)} · {card.ppi_nome}</div>
-            <div style={{ fontSize: 18, fontWeight: 800 }}>{card.nome}</div>
+            <div style={{ fontSize: 18, fontWeight: 800, overflowWrap: "anywhere" }}>{card.nome_fantasia || card.nome}</div>
+            {card.nome_fantasia && <div style={{ fontSize: 11, color: "#aaa", overflowWrap: "anywhere" }}>Nome no sistema: {card.nome}</div>}
             <div style={{ fontSize: 12, color: "#ccc", marginTop: 4 }}>
               Aberto há <b style={{ color: "#fff" }}>{rotuloDias(dias(card.criado_em))}</b> (desde {new Date(card.criado_em).toLocaleDateString("pt-BR")})
               {!final && <> · na fase <b style={{ color: "#fff" }}>{nomeFase(card.status, fases)}</b> há <b style={{ color: dias(card.fase_desde) >= 7 ? "#FFA300" : "#39DF18" }}>{rotuloDias(dias(card.fase_desde))}</b></>}
@@ -269,6 +278,10 @@ function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMov
         </div>
 
         <div style={{ padding: 22, display: "flex", flexDirection: "column", gap: 18 }}>
+          <Campo rotulo="Nome fantasia (nome curto que aparece no card)">
+            <input value={f.nome_fantasia} onChange={(e) => set("nome_fantasia", e.target.value)} maxLength={60} style={inp}
+              placeholder={card.nome.length > 40 ? card.nome.slice(0, 40) + "…" : card.nome} />
+          </Campo>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
             <Campo rotulo="Especificação / descrição" largura="2 1 360px">
               <textarea value={f.especificacao} onChange={(e) => set("especificacao", e.target.value)} rows={2} style={{ ...inp, resize: "vertical" }} />
@@ -300,8 +313,8 @@ function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMov
             {(card.projetos || []).length > 0 ? (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 {card.projetos.map((p) => (
-                  <span key={p.titulo} style={{ background: "#E8F1FB", color: "#0B6BCB", borderRadius: 4, padding: "3px 8px", fontSize: 12, fontWeight: 700 }}>
-                    {p.titulo}{p.prj && p.prj.length ? ` (#PRJ${p.prj.join(", #PRJ")})` : ""} · {numFmt(p.qtd)} turma(s)
+                  <span key={p.titulo} title={p.prj && p.prj.length ? `#PRJ${p.prj.join(", #PRJ")}` : ""} style={{ background: "#E8F1FB", color: "#0B6BCB", borderRadius: 4, padding: "2px 8px", fontSize: 11, fontWeight: 800 }}>
+                    {p.titulo} <span style={{ fontWeight: 600, color: "#5a8fd0" }}>· {numFmt(p.qtd)} turma(s)</span>
                   </span>
                 ))}
               </div>
@@ -624,7 +637,7 @@ function DashboardCompras({ cards, fases, onAbrir }) {
           {maisAntigos.length === 0 && <div style={{ color: "#aaa", fontSize: 13 }}>Nada em andamento.</div>}
           {maisAntigos.map((c) => (
             <div key={c.id} onClick={() => onAbrir(c.id)} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "6px 0", borderTop: "1px solid #f0f0f0", fontSize: 13, cursor: "pointer" }}>
-              <span><b>{c.nome}</b> <span style={{ color: "#999" }}>· {nomeFase(c.status, fases)}</span></span>
+              <span style={{ overflowWrap: "anywhere" }}><b>{c.nome_fantasia || c.nome}</b> <span style={{ color: "#999" }}>· {nomeFase(c.status, fases)}</span></span>
               <span style={{ fontWeight: 800, color: corParado(dias(c.fase_desde)), whiteSpace: "nowrap" }}>{rotuloDias(dias(c.fase_desde))}</span>
             </div>
           ))}
@@ -746,7 +759,7 @@ function EditarFases({ fases, cards, onFechar, onSalvo }) {
 }
 
 function NovoCard({ fases, grupos, usuario, onFechar, onCriado }) {
-  const [f, setF] = useState({ nome: "", grupo: "", codigo: "", especificacao: "", unidade: "Un", qtd: "", data: "", link: "", ultimo: "" });
+  const [f, setF] = useState({ nome: "", fantasia: "", grupo: "", codigo: "", especificacao: "", unidade: "Un", qtd: "", data: "", link: "", ultimo: "" });
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
@@ -759,7 +772,7 @@ function NovoCard({ fases, grupos, usuario, onFechar, onCriado }) {
     try {
       const { data, error } = await supabase.from("compras_cards").insert({
         ppi_nome: "Manual", mtr_id: f.codigo.trim() || `MANUAL-${Date.now().toString(36)}`,
-        nome: f.nome.trim(), grupo: f.grupo.trim() || null, especificacao: f.especificacao.trim() || null,
+        nome: f.nome.trim(), nome_fantasia: f.fantasia.trim() || null, grupo: f.grupo.trim() || null, especificacao: f.especificacao.trim() || null,
         unidade: f.unidade.trim() || "Un", qtd_necessaria: nec, qtd_com_10: qtdCom10(nec, f.unidade),
         data_necessaria: f.data || null, link: f.link.trim() || null, ultimo_valor: f.ultimo === "" ? null : parseFloat(f.ultimo),
         cotacoes: [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()], status: (fases[0] || {}).id || "cotar", criado_por: usuario,
@@ -775,6 +788,7 @@ function NovoCard({ fases, grupos, usuario, onFechar, onCriado }) {
         <div style={{ background: "#111", color: "#fff", padding: "14px 22px", fontWeight: 800 }}>Novo card de compra (manual)</div>
         <div style={{ padding: 20, display: "flex", flexDirection: "column", gap: 12 }}>
           <Campo rotulo="Nome do insumo *"><input value={f.nome} onChange={(e) => set("nome", e.target.value)} style={inp} autoFocus /></Campo>
+          <Campo rotulo="Nome fantasia (nome curto para o card, opcional)"><input value={f.fantasia} onChange={(e) => set("fantasia", e.target.value)} maxLength={60} style={inp} /></Campo>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
             <Campo rotulo="Grupo" largura="1 1 200px">
               <input list="grupos-compras" value={f.grupo} onChange={(e) => set("grupo", e.target.value)} style={inp} placeholder="escolha ou digite" />
