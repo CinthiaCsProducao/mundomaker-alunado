@@ -22,6 +22,14 @@ const rotuloDias = (d) => (d === 0 ? "hoje" : d === 1 ? "1 dia" : `${d} dias`);
 const nomeFase = (id, fases) => ((fases || FASES_PADRAO).find((c) => c.id === id) || {}).label || id || "—";
 const fasesFim = (fases) => new Set((fases || []).filter((f) => f.final).map((f) => f.id));
 const refCard = (c) => (String(c.mtr_id || "").startsWith("MANUAL") ? "manual" : `#MTR${c.mtr_id}`);
+const iniciais = (n) => String(n || "?").trim().split(/\s+/).slice(0, 2).map((x) => x[0]).join("").toUpperCase();
+const CORES_AVATAR = ["#1e88e5", "#7e57c2", "#e08600", "#2e7d32", "#c62828", "#00838f", "#6d4c41"];
+const corAvatar = (txt) => CORES_AVATAR[[...String(txt || "")].reduce((a, ch) => a + ch.charCodeAt(0), 0) % CORES_AVATAR.length];
+function Avatar({ nome, email, tam = 24 }) {
+  return (
+    <span title={nome || email} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: tam, height: tam, borderRadius: "50%", background: corAvatar(email || nome), color: "#fff", fontSize: tam * 0.42, fontWeight: 800, flexShrink: 0 }}>{iniciais(nome || email)}</span>
+  );
+}
 const COTACAO_VAZIA = () => ({ fornecedor: "", link: "", valor_unit: "", qtd: "", frete: "", prazo: "" });
 
 // Melhor cotação = menor (valor unitário × quantidade + frete) entre as preenchidas
@@ -50,9 +58,12 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
   const [fases, setFases] = useState(FASES_PADRAO);
   const [editandoFases, setEditandoFases] = useState(false);
   const [novo, setNovo] = useState(false);
+  const [responsaveis, setResponsaveis] = useState([]);
+  const [respFiltro, setRespFiltro] = useState("");
 
   const carregar = useCallback(async () => {
     setCarregando(true); setErro("");
+    supabase.rpc("compras_responsaveis").then(({ data }) => setResponsaveis(data || []));
     const [r1, r2] = await Promise.all([
       supabase.from("compras_cards").select("*").order("criado_em", { ascending: true }),
       supabase.from("compras_fases").select("*").order("ordem", { ascending: true }),
@@ -67,8 +78,9 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
   const grupos = useMemo(() => [...new Set(cards.map((c) => c.grupo).filter(Boolean))].sort(), [cards]);
   const filtrados = useMemo(() => {
     const q = busca.trim().toLowerCase();
-    return cards.filter((c) => (!grupo || c.grupo === grupo) && (!q || (c.nome || "").toLowerCase().includes(q) || (c.nome_fantasia || "").toLowerCase().includes(q) || (c.mtr_id || "").includes(q)));
-  }, [cards, busca, grupo]);
+    return cards.filter((c) => (!grupo || c.grupo === grupo) &&
+      (!respFiltro || (respFiltro === "__sem" ? !c.responsavel_email : respFiltro === "__eu" ? (c.responsavel_email || "").toLowerCase() === (usuario || "").toLowerCase() : c.responsavel_email === respFiltro)) && (!q || (c.nome || "").toLowerCase().includes(q) || (c.nome_fantasia || "").toLowerCase().includes(q) || (c.mtr_id || "").includes(q)));
+  }, [cards, busca, grupo, respFiltro, usuario]);
 
   async function salvarCampos(id, campos) {
     const { data, error } = await supabase.from("compras_cards").update(campos).eq("id", id).select().single();
@@ -114,6 +126,12 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
             <option value="">Todos os grupos</option>
             {grupos.map((g) => <option key={g} value={g}>{g}</option>)}
           </select>
+          <select value={respFiltro} onChange={(e) => setRespFiltro(e.target.value)} style={{ padding: "7px 10px", border: "1px solid #ddd", borderRadius: 4, fontSize: 13, fontFamily: font }}>
+            <option value="">Todos os responsáveis</option>
+            <option value="__eu">Meus cards</option>
+            <option value="__sem">Sem responsável</option>
+            {responsaveis.map((r) => <option key={r.email} value={r.email}>{r.nome}</option>)}
+          </select>
           <button onClick={() => setNovo(true)} style={{ ...btn, background: "#39DF18", color: "#000" }}>＋ Novo card</button>
           {isAdmin && <button onClick={() => setEditandoFases(true)} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>⚙ Fases</button>}
           <button onClick={() => setImportando(true)} style={{ ...btn, background: "#111", color: "#39DF18" }}>⬆ Importar PPI</button>
@@ -153,10 +171,10 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
       )}
 
       {aberto && cards.find((c) => c.id === aberto) && (
-        <CardDetalhe card={cards.find((c) => c.id === aberto)} fases={fases} podeAprovar={podeAprovar} nome={nome || usuario}
+        <CardDetalhe card={cards.find((c) => c.id === aberto)} fases={fases} responsaveis={responsaveis} podeAprovar={podeAprovar} nome={nome || usuario}
           onFechar={() => setAberto(null)} onSalvar={salvarCampos} onMover={mover} />
       )}
-      {novo && <NovoCard fases={fases} grupos={grupos} usuario={usuario} onFechar={() => setNovo(false)}
+      {novo && <NovoCard fases={fases} grupos={grupos} usuario={usuario} nome={nome} onFechar={() => setNovo(false)}
         onCriado={(c) => { setCards((l) => [...l, c]); setNovo(false); setAba("quadro"); setAberto(c.id); }} />}
       {editandoFases && <EditarFases fases={fases} cards={cards} onFechar={() => setEditandoFases(false)} onSalvo={() => { setEditandoFases(false); carregar(); }} />}
       {importando && (
@@ -190,8 +208,9 @@ function CardResumo({ c, fases, onAbrir, onArrastar }) {
         {!final && <> · nesta fase há <b style={{ color: corParado(dias(c.fase_desde)) }}>{rotuloDias(dias(c.fase_desde))}</b></>}
       </div>
       {melhor && <div style={{ marginTop: 6, background: "#e8f9e3", color: "#1a8a00", borderRadius: 4, padding: "3px 6px", fontWeight: 700 }}>Melhor: {brl(melhor.geral)} · {forn}</div>}
-      <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
         {c.aprovado_em && <span style={{ background: "#111", color: "#39DF18", borderRadius: 3, padding: "1px 6px", fontSize: 10, fontWeight: 800 }}>✔ APROVADO</span>}
+        {c.responsavel_email && <span style={{ marginLeft: "auto" }}><Avatar nome={c.responsavel_nome} email={c.responsavel_email} /></span>}
       </div>
     </div>
   );
@@ -207,7 +226,7 @@ function Campo({ rotulo, children, largura }) {
 }
 const inp = { width: "100%", boxSizing: "border-box", padding: "7px 9px", border: "1px solid #ddd", borderRadius: 4, fontSize: 13, fontFamily: font };
 
-function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMover }) {
+function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, onSalvar, onMover }) {
   const final = fasesFim(fases).has(card.status);
   const faseAprova = (fases.find((x) => x.libera_aprovacao) || fases.find((x) => x.exige_aprovacao) || {}).id;
   const faseEspera = (fases.find((x) => x.espera_aprovacao) || fases[0] || {}).id;
@@ -278,6 +297,20 @@ function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMov
         </div>
 
         <div style={{ padding: 22, display: "flex", flexDirection: "column", gap: 18 }}>
+          <Campo rotulo="Responsável">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {card.responsavel_email ? <Avatar nome={card.responsavel_nome} email={card.responsavel_email} tam={30} /> : <span style={{ width: 30, height: 30, borderRadius: "50%", border: "2px dashed #bbb", display: "inline-block" }} />}
+              <select value={card.responsavel_email || ""} style={{ ...inp, maxWidth: 340 }}
+                onChange={async (e) => {
+                  const r = responsaveis.find((x) => x.email === e.target.value);
+                  try { await onSalvar(card.id, { responsavel_email: r ? r.email : null, responsavel_nome: r ? r.nome : null }); } catch (er) { alert(er.message); }
+                }}>
+                <option value="">Sem responsável</option>
+                {card.responsavel_email && !responsaveis.some((x) => x.email === card.responsavel_email) && <option value={card.responsavel_email}>{card.responsavel_nome || card.responsavel_email}</option>}
+                {responsaveis.map((r) => <option key={r.email} value={r.email}>{r.nome}</option>)}
+              </select>
+            </div>
+          </Campo>
           <Campo rotulo="Nome fantasia (nome curto que aparece no card)">
             <input value={f.nome_fantasia} onChange={(e) => set("nome_fantasia", e.target.value)} maxLength={60} style={inp}
               placeholder={card.nome.length > 40 ? card.nome.slice(0, 40) + "…" : card.nome} />
@@ -666,6 +699,29 @@ function DashboardCompras({ cards, fases, onAbrir }) {
           <div style={{ fontSize: 10, color: "#999", marginTop: 6 }}>Colunas na ordem das fases: {fases.map((c) => c.label).join(" → ")}.</div>
         </div>
       </div>
+      <div style={caixa}>
+        <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", marginBottom: 10 }}>Por responsável (em andamento)</div>
+        {(() => {
+          const mapa = {};
+          abertos.forEach((c) => {
+            const k = c.responsavel_email || "__sem";
+            const m = mapa[k] || (mapa[k] = { email: c.responsavel_email, nome: c.responsavel_nome || "Sem responsável", total: 0, parados: 0, valor: 0 });
+            m.total += 1; m.valor += valorEstimado(c).v;
+            if (dias(c.fase_desde) >= limite) m.parados += 1;
+          });
+          const lista = Object.values(mapa).sort((a, b) => b.total - a.total);
+          if (!lista.length) return <div style={{ color: "#aaa", fontSize: 13 }}>Nada em andamento.</div>;
+          return lista.map((m) => (
+            <div key={m.email || "sem"} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 0", borderTop: "1px solid #f0f0f0", fontSize: 13 }}>
+              {m.email ? <Avatar nome={m.nome} email={m.email} /> : <span style={{ width: 24, height: 24, borderRadius: "50%", border: "2px dashed #bbb", display: "inline-block" }} />}
+              <b style={{ flex: 1 }}>{m.nome}</b>
+              <span>{m.total} card(s)</span>
+              <span style={{ color: m.parados ? "#c62828" : "#999", minWidth: 110, textAlign: "right" }}>{m.parados} parado(s) {limite}+ d</span>
+              <span style={{ minWidth: 110, textAlign: "right", color: "#555" }}>{brl(m.valor)}</span>
+            </div>
+          ));
+        })()}
+      </div>
       <div style={{ fontSize: 11, color: "#999" }}>Valor estimado = melhor cotação com frete; sem cotação, usa o valor da última compra × quantidade com 10%.</div>
     </div>
   );
@@ -758,7 +814,7 @@ function EditarFases({ fases, cards, onFechar, onSalvo }) {
   );
 }
 
-function NovoCard({ fases, grupos, usuario, onFechar, onCriado }) {
+function NovoCard({ fases, grupos, usuario, nome, onFechar, onCriado }) {
   const [f, setF] = useState({ nome: "", fantasia: "", grupo: "", codigo: "", especificacao: "", unidade: "Un", qtd: "", data: "", link: "", ultimo: "" });
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
@@ -776,6 +832,7 @@ function NovoCard({ fases, grupos, usuario, onFechar, onCriado }) {
         unidade: f.unidade.trim() || "Un", qtd_necessaria: nec, qtd_com_10: qtdCom10(nec, f.unidade),
         data_necessaria: f.data || null, link: f.link.trim() || null, ultimo_valor: f.ultimo === "" ? null : parseFloat(f.ultimo),
         cotacoes: [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()], status: (fases[0] || {}).id || "cotar", criado_por: usuario,
+        responsavel_email: usuario || null, responsavel_nome: nome || null,
       }).select().single();
       if (error) throw new Error(error.message.includes("duplicate") ? "Já existe um card manual com este código." : error.message);
       onCriado(data);
