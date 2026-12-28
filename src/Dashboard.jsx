@@ -2547,7 +2547,7 @@ export default function Dashboard() {
 
       {view === "compras" && (perm.compras || isAdmin) && (
         <Compras onVoltar={() => setView("dashboard")} usuario={equipeLogada?.email || ""} nome={equipeLogada?.equipe}
-          podeAprovar={!!(perm.comprasAprovar || isAdmin)} />
+          podeAprovar={!!(perm.comprasAprovar || isAdmin)} isAdmin={!!isAdmin} />
       )}
 
       {view === "histetiquetas" && (perm.etiquetasHistorico || isAdmin) && (

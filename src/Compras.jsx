@@ -3,13 +3,14 @@ import { supabase } from "./supabaseClient";
 import { lerPPI, qtdNecessaria, qtdCom10, projetosDoInsumo } from "./comprasPPI";
 
 const font = "'Archivo', 'Segoe UI', sans-serif";
-const COLUNAS = [
-  { id: "cotar",     label: "A cotar",              cor: "#9e9e9e" },
-  { id: "cotacao",   label: "Em cotação",           cor: "#1e88e5" },
-  { id: "aprovacao", label: "Aguardando aprovação", cor: "#FFA300" },
-  { id: "aprovado",  label: "Aprovado",             cor: "#39DF18" },
-  { id: "comprado",  label: "Comprado",             cor: "#7e57c2" },
-  { id: "recebido",  label: "Recebido",             cor: "#2e7d32" },
+// Fases padrão (usadas só se a tabela de fases ainda não existir). O administrador edita as fases na tela.
+const FASES_PADRAO = [
+  { id: "cotar",     label: "A cotar",              cor: "#9e9e9e", ordem: 1 },
+  { id: "cotacao",   label: "Em cotação",           cor: "#1e88e5", ordem: 2 },
+  { id: "aprovacao", label: "Aguardando aprovação", cor: "#FFA300", ordem: 3, espera_aprovacao: true },
+  { id: "aprovado",  label: "Aprovado",             cor: "#39DF18", ordem: 4, libera_aprovacao: true, exige_aprovacao: true },
+  { id: "comprado",  label: "Comprado",             cor: "#7e57c2", ordem: 5, exige_aprovacao: true },
+  { id: "recebido",  label: "Recebido",             cor: "#2e7d32", ordem: 6, exige_aprovacao: true, final: true },
 ];
 const brl = (v) => (v === null || v === undefined || v === "" || Number.isNaN(Number(v)))
   ? "—" : Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: 4 });
@@ -18,7 +19,9 @@ const dataBR = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("pt-BR")
 const dias = (iso) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)) : 0);
 const corParado = (d) => (d >= 14 ? "#c62828" : d >= 7 ? "#e08600" : "#777");
 const rotuloDias = (d) => (d === 0 ? "hoje" : d === 1 ? "1 dia" : `${d} dias`);
-const nomeFase = (id) => (COLUNAS.find((c) => c.id === id) || {}).label || id || "—";
+const nomeFase = (id, fases) => ((fases || FASES_PADRAO).find((c) => c.id === id) || {}).label || id || "—";
+const fasesFim = (fases) => new Set((fases || []).filter((f) => f.final).map((f) => f.id));
+const refCard = (c) => (String(c.mtr_id || "").startsWith("MANUAL") ? "manual" : `#MTR${c.mtr_id}`);
 const COTACAO_VAZIA = () => ({ fornecedor: "", link: "", valor_unit: "", qtd: "", frete: "", prazo: "" });
 
 // Melhor cotação = menor (valor unitário × quantidade + frete) entre as preenchidas
@@ -34,7 +37,7 @@ function analisarCotacoes(cotacoes) {
   return { linhas, melhor };
 }
 
-export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
+export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin }) {
   const [cards, setCards] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
@@ -44,12 +47,19 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
   const [importando, setImportando] = useState(false);
   const [arrastando, setArrastando] = useState(null);
   const [aba, setAba] = useState("quadro");
+  const [fases, setFases] = useState(FASES_PADRAO);
+  const [editandoFases, setEditandoFases] = useState(false);
+  const [novo, setNovo] = useState(false);
 
   const carregar = useCallback(async () => {
     setCarregando(true); setErro("");
-    const { data, error } = await supabase.from("compras_cards").select("*").order("criado_em", { ascending: true });
-    if (error) setErro("Erro ao carregar: " + error.message);
-    setCards(data || []);
+    const [r1, r2] = await Promise.all([
+      supabase.from("compras_cards").select("*").order("criado_em", { ascending: true }),
+      supabase.from("compras_fases").select("*").order("ordem", { ascending: true }),
+    ]);
+    if (r1.error) setErro("Erro ao carregar: " + r1.error.message);
+    setCards(r1.data || []);
+    if (!r2.error && r2.data && r2.data.length) setFases(r2.data);
     setCarregando(false);
   }, []);
   useEffect(() => { carregar(); }, [carregar]);
@@ -69,18 +79,19 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
 
   async function mover(card, status) {
     if (card.status === status) return;
-    if (status === "aprovado") {
+    const alvo = fases.find((f) => f.id === status) || {};
+    if (alvo.libera_aprovacao && !card.aprovado_em) {
       if (!podeAprovar) { alert("Só o gestor pode aprovar a compra."); return; }
       if (!window.confirm(`Aprovar a compra de "${card.nome}"?`)) return;
       try { await salvarCampos(card.id, { status, aprovado_por: nome || usuario, aprovado_em: new Date().toISOString() }); } catch (e) { alert(e.message); }
       return;
     }
-    if (["comprado", "recebido"].includes(status) && !card.aprovado_em) { alert("A compra precisa da aprovação do gestor antes de ir para esta coluna."); return; }
+    if (alvo.exige_aprovacao && !card.aprovado_em) { alert("A compra precisa da aprovação do gestor antes de ir para esta coluna."); return; }
     try {
-      const extra = (["cotar", "cotacao", "aprovacao"].includes(status) && card.aprovado_em && podeAprovar)
-        ? { aprovado_por: null, aprovado_em: null } : {};
-      if (["cotar", "cotacao", "aprovacao"].includes(status) && card.aprovado_em && !podeAprovar) {
-        alert("Esta compra já foi aprovada. Só o gestor pode voltá-la para antes da aprovação."); return;
+      let extra = {};
+      if (!alvo.exige_aprovacao && card.aprovado_em) {
+        if (!podeAprovar) { alert("Esta compra já foi aprovada. Só o gestor pode voltá-la para antes da aprovação."); return; }
+        extra = { aprovado_por: null, aprovado_em: null };
       }
       await salvarCampos(card.id, { status, ...extra });
     } catch (e) { alert(e.message); }
@@ -103,6 +114,8 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
             <option value="">Todos os grupos</option>
             {grupos.map((g) => <option key={g} value={g}>{g}</option>)}
           </select>
+          <button onClick={() => setNovo(true)} style={{ ...btn, background: "#39DF18", color: "#000" }}>＋ Novo card</button>
+          {isAdmin && <button onClick={() => setEditandoFases(true)} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>⚙ Fases</button>}
           <button onClick={() => setImportando(true)} style={{ ...btn, background: "#111", color: "#39DF18" }}>⬆ Importar PPI</button>
           <button onClick={carregar} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>↻</button>
         </div>
@@ -117,10 +130,10 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
 
       {erro && <div style={{ color: "#c00", marginBottom: 12 }}>{erro}</div>}
       {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "dashboard" ? (
-        <DashboardCompras cards={cards} onAbrir={setAberto} />
+        <DashboardCompras cards={cards} fases={fases} onAbrir={setAberto} />
       ) : (
-        <div style={{ display: "grid", gridTemplateColumns: `repeat(${COLUNAS.length}, minmax(230px, 1fr))`, gap: 12, overflowX: "auto", alignItems: "start" }}>
-          {COLUNAS.map((col) => {
+        <div style={{ display: "grid", gridTemplateColumns: `repeat(${fases.length}, minmax(230px, 1fr))`, gap: 12, overflowX: "auto", alignItems: "start" }}>
+          {fases.map((col) => {
             const lista = filtrados.filter((c) => c.status === col.id);
             return (
               <div key={col.id}
@@ -132,7 +145,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
                   {col.label}
                   <span style={{ marginLeft: "auto", background: "#fff", borderRadius: 10, padding: "1px 8px", fontSize: 11 }}>{lista.length}</span>
                 </div>
-                {lista.map((c) => <CardResumo key={c.id} c={c} onAbrir={() => setAberto(c.id)} onArrastar={() => setArrastando(c.id)} />)}
+                {lista.map((c) => <CardResumo key={c.id} c={c} fases={fases} onAbrir={() => setAberto(c.id)} onArrastar={() => setArrastando(c.id)} />)}
               </div>
             );
           })}
@@ -140,29 +153,33 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar }) {
       )}
 
       {aberto && cards.find((c) => c.id === aberto) && (
-        <CardDetalhe card={cards.find((c) => c.id === aberto)} podeAprovar={podeAprovar} nome={nome || usuario}
+        <CardDetalhe card={cards.find((c) => c.id === aberto)} fases={fases} podeAprovar={podeAprovar} nome={nome || usuario}
           onFechar={() => setAberto(null)} onSalvar={salvarCampos} onMover={mover} />
       )}
+      {novo && <NovoCard fases={fases} grupos={grupos} usuario={usuario} onFechar={() => setNovo(false)}
+        onCriado={(c) => { setCards((l) => [...l, c]); setNovo(false); setAba("quadro"); setAberto(c.id); }} />}
+      {editandoFases && <EditarFases fases={fases} cards={cards} onFechar={() => setEditandoFases(false)} onSalvo={() => { setEditandoFases(false); carregar(); }} />}
       {importando && (
-        <ImportarPPI usuario={usuario} nome={nome} onFechar={() => setImportando(false)} onConcluir={() => { setImportando(false); carregar(); }} />
+        <ImportarPPI fases={fases} usuario={usuario} nome={nome} onFechar={() => setImportando(false)} onConcluir={() => { setImportando(false); carregar(); }} />
       )}
     </div>
   );
 }
 
-function CardResumo({ c, onAbrir, onArrastar }) {
+function CardResumo({ c, fases, onAbrir, onArrastar }) {
+  const final = fasesFim(fases).has(c.status);
   const { melhor } = analisarCotacoes(c.cotacoes);
   const forn = melhor ? (c.cotacoes[melhor.i].fornecedor || `Cotação ${melhor.i + 1}`) : null;
   return (
     <div draggable onDragStart={onArrastar} onClick={onAbrir}
       style={{ background: "#fff", borderRadius: 6, padding: "10px 12px", marginBottom: 8, boxShadow: "0 1px 2px rgba(0,0,0,.15)", cursor: "pointer", fontSize: 12 }}>
-      <div style={{ fontSize: 10, color: "#999", marginBottom: 2 }}>{c.grupo || "—"} · #MTR{c.mtr_id}</div>
+      <div style={{ fontSize: 10, color: "#999", marginBottom: 2 }}>{c.grupo || "—"} · {refCard(c)}</div>
       <div style={{ fontWeight: 700, color: "#111", fontSize: 13, lineHeight: 1.25, marginBottom: 6 }}>{c.nome}</div>
       <div style={{ color: "#444" }}>Comprar: <b>{numFmt(c.qtd_com_10)} {c.unidade}</b> <span style={{ color: "#999" }}>(+10%)</span></div>
       <div style={{ color: "#444" }}>Necessário até: <b>{dataBR(c.data_necessaria)}</b></div>
       <div style={{ marginTop: 6, paddingTop: 5, borderTop: "1px dashed #e5e5e5", fontSize: 11, color: "#777" }}>
         Aberto há <b>{rotuloDias(dias(c.criado_em))}</b>
-        {c.status !== "recebido" && <> · nesta fase há <b style={{ color: corParado(dias(c.fase_desde)) }}>{rotuloDias(dias(c.fase_desde))}</b></>}
+        {!final && <> · nesta fase há <b style={{ color: corParado(dias(c.fase_desde)) }}>{rotuloDias(dias(c.fase_desde))}</b></>}
       </div>
       {melhor && <div style={{ marginTop: 6, background: "#e8f9e3", color: "#1a8a00", borderRadius: 4, padding: "3px 6px", fontWeight: 700 }}>Melhor: {brl(melhor.geral)} · {forn}</div>}
       <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
@@ -183,7 +200,10 @@ function Campo({ rotulo, children, largura }) {
 }
 const inp = { width: "100%", boxSizing: "border-box", padding: "7px 9px", border: "1px solid #ddd", borderRadius: 4, fontSize: 13, fontFamily: font };
 
-function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
+function CardDetalhe({ card, fases, podeAprovar, nome, onFechar, onSalvar, onMover }) {
+  const final = fasesFim(fases).has(card.status);
+  const faseAprova = (fases.find((x) => x.libera_aprovacao) || fases.find((x) => x.exige_aprovacao) || {}).id;
+  const faseEspera = (fases.find((x) => x.espera_aprovacao) || fases[0] || {}).id;
   const [f, setF] = useState(() => ({
     especificacao: card.especificacao || "",
     qtd_necessaria: card.qtd_necessaria ?? 0,
@@ -224,13 +244,13 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
   }
   async function aprovar() {
     try {
-      await onSalvar(card.id, { cotacoes: f.cotacoes, comparativo: f.comparativo, status: "aprovado", aprovado_por: nome, aprovado_em: new Date().toISOString() });
+      await onSalvar(card.id, { cotacoes: f.cotacoes, comparativo: f.comparativo, status: faseAprova, aprovado_por: nome, aprovado_em: new Date().toISOString() });
       onFechar();
     } catch (e) { alert(e.message); }
   }
   async function tirarAprovacao() {
-    if (!window.confirm("Retirar a aprovação e voltar o card para 'Aguardando aprovação'?")) return;
-    try { await onSalvar(card.id, { status: "aprovacao", aprovado_por: null, aprovado_em: null }); onFechar(); } catch (e) { alert(e.message); }
+    if (!window.confirm("Retirar a aprovação e voltar o card para a fase de espera da aprovação?")) return;
+    try { await onSalvar(card.id, { status: faseEspera, aprovado_por: null, aprovado_em: null }); onFechar(); } catch (e) { alert(e.message); }
   }
 
   return (
@@ -238,11 +258,11 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
       <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 10, width: "100%", maxWidth: 980, fontFamily: font, overflow: "hidden" }}>
         <div style={{ background: "#111", color: "#fff", padding: "14px 22px", display: "flex", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <div style={{ fontSize: 10, color: "#aaa" }}>{card.grupo} · #MTR{card.mtr_id} · {card.ppi_nome}</div>
+            <div style={{ fontSize: 10, color: "#aaa" }}>{card.grupo || "—"} · {refCard(card)} · {card.ppi_nome}</div>
             <div style={{ fontSize: 18, fontWeight: 800 }}>{card.nome}</div>
             <div style={{ fontSize: 12, color: "#ccc", marginTop: 4 }}>
               Aberto há <b style={{ color: "#fff" }}>{rotuloDias(dias(card.criado_em))}</b> (desde {new Date(card.criado_em).toLocaleDateString("pt-BR")})
-              {card.status !== "recebido" && <> · na fase <b style={{ color: "#fff" }}>{nomeFase(card.status)}</b> há <b style={{ color: dias(card.fase_desde) >= 7 ? "#FFA300" : "#39DF18" }}>{rotuloDias(dias(card.fase_desde))}</b></>}
+              {!final && <> · na fase <b style={{ color: "#fff" }}>{nomeFase(card.status, fases)}</b> há <b style={{ color: dias(card.fase_desde) >= 7 ? "#FFA300" : "#39DF18" }}>{rotuloDias(dias(card.fase_desde))}</b></>}
             </div>
           </div>
           <button onClick={onFechar} style={{ background: "none", border: "none", color: "#fff", fontSize: 22, cursor: "pointer" }}>×</button>
@@ -352,7 +372,7 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
               <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", color: "#111", marginBottom: 6 }}>Histórico de fases</div>
               <div style={{ fontSize: 12, color: "#555", display: "flex", flexDirection: "column", gap: 2 }}>
                 {movs.map((m) => (
-                  <div key={m.id}>{new Date(m.em).toLocaleString("pt-BR")} — {m.de ? `${nomeFase(m.de)} → ` : "criado em "}<b>{nomeFase(m.para)}</b>{m.por ? ` · ${m.por}` : ""}</div>
+                  <div key={m.id}>{new Date(m.em).toLocaleString("pt-BR")} — {m.de ? `${nomeFase(m.de, fases)} → ` : "criado em "}<b>{nomeFase(m.para, fases)}</b>{m.por ? ` · ${m.por}` : ""}</div>
                 ))}
               </div>
             </div>
@@ -361,7 +381,7 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", borderTop: "1px solid #eee", paddingTop: 14 }}>
             <Campo rotulo="Status da compra" largura="0 1 240px">
               <select value={card.status} onChange={(e) => onMover(card, e.target.value).then(onFechar)} style={inp}>
-                {COLUNAS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                {fases.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
               </select>
             </Campo>
             <div style={{ flex: "1 1 280px", fontSize: 13 }}>
@@ -383,7 +403,7 @@ function CardDetalhe({ card, podeAprovar, nome, onFechar, onSalvar, onMover }) {
   );
 }
 
-function ImportarPPI({ usuario, nome, onFechar, onConcluir }) {
+function ImportarPPI({ fases, usuario, nome, onFechar, onConcluir }) {
   const [arquivo, setArquivo] = useState(null);
   const [ppi, setPpi] = useState(null);
   const [erro, setErro] = useState("");
@@ -410,7 +430,7 @@ function ImportarPPI({ usuario, nome, onFechar, onConcluir }) {
       // não duplica: insumo que já tem card em andamento (qualquer PPI) ou card deste mesmo PPI
       const { data: ja, error: e1 } = await supabase.from("compras_cards").select("mtr_id, ppi_nome, status");
       if (e1) throw new Error(e1.message);
-      const existentes = new Set((ja || []).filter((x) => x.status !== "recebido" || x.ppi_nome === ppi.titulo).map((x) => x.mtr_id));
+      const existentes = new Set((ja || []).filter((x) => !fasesFim(fases).has(x.status) || x.ppi_nome === ppi.titulo).map((x) => x.mtr_id));
       const novos = vermelhos.filter((i) => !existentes.has(i.mtr_id));
       const escolhidos = todos ? novos : novos.slice(0, Math.max(1, parseInt(qtd, 10) || 5));
       if (escolhidos.length === 0) { setMsg("Todos os insumos em vermelho deste arquivo já têm card em andamento."); setOcupado(false); return; }
@@ -435,7 +455,7 @@ function ImportarPPI({ usuario, nome, onFechar, onConcluir }) {
           estoque: i.estoque, reserva: i.reserva, saldo_pos: i.saldo_pos,
           projetos: projetosDoInsumo(i.nome, ppi.projetos),
           cotacoes: [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()],
-          criado_por: usuario, ppi_upload_id: reg.id,
+          criado_por: usuario, ppi_upload_id: reg.id, status: (fases[0] || {}).id || "cotar",
         };
       });
       const { error } = await supabase.from("compras_cards").insert(linhas);
@@ -536,19 +556,23 @@ function valorEstimado(c) {
   return { v: u > 0 ? u * (parseFloat(c.qtd_com_10) || 0) : 0, cotado: false };
 }
 
-function DashboardCompras({ cards, onAbrir }) {
+function DashboardCompras({ cards, fases, onAbrir }) {
+  const fim = fasesFim(fases);
+  const espera = new Set(fases.filter((f) => f.espera_aprovacao).map((f) => f.id));
+  const liberadas = new Set(fases.filter((f) => f.libera_aprovacao).map((f) => f.id));
+  const inicio = new Set(fases.slice(0, 2).map((f) => f.id));
   const [limite, setLimite] = useState(7);
-  const abertos = cards.filter((c) => c.status !== "recebido");
-  const recebidos = cards.filter((c) => c.status === "recebido");
-  const parados = abertos.filter((c) => c.status !== "comprado" && dias(c.fase_desde) >= limite);
+  const abertos = cards.filter((c) => !fim.has(c.status));
+  const recebidos = cards.filter((c) => fim.has(c.status));
+  const parados = abertos.filter((c) => dias(c.fase_desde) >= limite);
   const hoje = new Date().toISOString().slice(0, 10);
-  const atrasados = abertos.filter((c) => !["comprado"].includes(c.status) && c.data_necessaria && c.data_necessaria < hoje);
-  const semCotacao = cards.filter((c) => ["cotar", "cotacao"].includes(c.status) && !analisarCotacoes(c.cotacoes).melhor);
+  const atrasados = abertos.filter((c) => c.data_necessaria && c.data_necessaria < hoje);
+  const semCotacao = cards.filter((c) => inicio.has(c.status) && !analisarCotacoes(c.cotacoes).melhor);
   const somaEst = (lista) => lista.reduce((t, c) => t + valorEstimado(c).v, 0);
   const cicloMedio = recebidos.length ? recebidos.reduce((t, c) => t + (new Date(c.atualizado_em) - new Date(c.criado_em)) / 86400000, 0) / recebidos.length : null;
-  const maxQtd = Math.max(1, ...COLUNAS.map((col) => cards.filter((c) => c.status === col.id).length));
+  const maxQtd = Math.max(1, ...fases.map((col) => cards.filter((c) => c.status === col.id).length));
   const grupos = [...new Set(cards.map((c) => c.grupo || "—"))].sort();
-  const maisAntigos = [...abertos].filter((c) => c.status !== "comprado").sort((a, b) => dias(b.fase_desde) - dias(a.fase_desde)).slice(0, 10);
+  const maisAntigos = [...abertos].sort((a, b) => dias(b.fase_desde) - dias(a.fase_desde)).slice(0, 10);
 
   const tile = (valor, rot, cor, fundo) => (
     <div style={{ background: fundo || "#fff", borderRadius: 8, padding: "16px 20px", boxShadow: "0 1px 3px rgba(0,0,0,.1)" }}>
@@ -563,8 +587,8 @@ function DashboardCompras({ cards, onAbrir }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 12 }}>
         {tile(cards.length, "Itens no total", "#39DF18", "#111")}
         {tile(abertos.length, "Em andamento")}
-        {tile(cards.filter((c) => c.status === "aprovacao").length, "Aguardando aprovação", "#000", "#FFA300")}
-        {tile(cards.filter((c) => c.status === "aprovado").length, "Aprovados para comprar")}
+        {tile(cards.filter((c) => espera.has(c.status)).length, "Aguardando aprovação", "#000", "#FFA300")}
+        {tile(cards.filter((c) => liberadas.has(c.status)).length, "Aprovados para comprar")}
         {tile(parados.length, `Parados há ${limite}+ dias`, parados.length ? "#c62828" : "#111")}
         {tile(atrasados.length, "Passou da data necessária", atrasados.length ? "#c62828" : "#111")}
         {tile(semCotacao.length, "Sem cotação preenchida")}
@@ -574,7 +598,7 @@ function DashboardCompras({ cards, onAbrir }) {
 
       <div style={caixa}>
         <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", marginBottom: 12 }}>Itens por fase</div>
-        {COLUNAS.map((col) => {
+        {fases.map((col) => {
           const lista = cards.filter((c) => c.status === col.id);
           const media = lista.length ? lista.reduce((t, c) => t + dias(c.fase_desde), 0) / lista.length : 0;
           return (
@@ -583,7 +607,7 @@ function DashboardCompras({ cards, onAbrir }) {
               <div style={{ background: "#eee", borderRadius: 4, height: 18 }}>
                 <div style={{ width: `${(lista.length / maxQtd) * 100}%`, background: col.cor, height: 18, borderRadius: 4, minWidth: lista.length ? 6 : 0 }} />
               </div>
-              <div style={{ color: "#555" }}><b style={{ color: "#111" }}>{lista.length}</b> item(ns) · {brl(somaEst(lista))}{lista.length > 0 && col.id !== "recebido" ? ` · média ${media.toFixed(1).replace(".", ",")} d na fase` : ""}</div>
+              <div style={{ color: "#555" }}><b style={{ color: "#111" }}>{lista.length}</b> item(ns) · {brl(somaEst(lista))}{lista.length > 0 && !col.final ? ` · média ${media.toFixed(1).replace(".", ",")} d na fase` : ""}</div>
             </div>
           );
         })}
@@ -600,7 +624,7 @@ function DashboardCompras({ cards, onAbrir }) {
           {maisAntigos.length === 0 && <div style={{ color: "#aaa", fontSize: 13 }}>Nada em andamento.</div>}
           {maisAntigos.map((c) => (
             <div key={c.id} onClick={() => onAbrir(c.id)} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "6px 0", borderTop: "1px solid #f0f0f0", fontSize: 13, cursor: "pointer" }}>
-              <span><b>{c.nome}</b> <span style={{ color: "#999" }}>· {nomeFase(c.status)}</span></span>
+              <span><b>{c.nome}</b> <span style={{ color: "#999" }}>· {nomeFase(c.status, fases)}</span></span>
               <span style={{ fontWeight: 800, color: corParado(dias(c.fase_desde)), whiteSpace: "nowrap" }}>{rotuloDias(dias(c.fase_desde))}</span>
             </div>
           ))}
@@ -612,24 +636,170 @@ function DashboardCompras({ cards, onAbrir }) {
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
               <thead><tr style={{ color: "#888", fontSize: 10, textTransform: "uppercase" }}>
                 <th style={{ textAlign: "left", padding: 4 }}>Grupo</th>
-                {COLUNAS.map((col) => <th key={col.id} title={col.label} style={{ padding: 4, color: col.cor }}>●</th>)}
+                {fases.map((col) => <th key={col.id} title={col.label} style={{ padding: 4, color: col.cor }}>●</th>)}
                 <th style={{ padding: 4 }}>Total</th>
               </tr></thead>
               <tbody>
                 {grupos.map((g) => (
                   <tr key={g} style={{ borderTop: "1px solid #f0f0f0" }}>
                     <td style={{ padding: 4, fontWeight: 600 }}>{g}</td>
-                    {COLUNAS.map((col) => <td key={col.id} style={{ padding: 4, textAlign: "center", color: "#444" }}>{cards.filter((c) => (c.grupo || "—") === g && c.status === col.id).length || "·"}</td>)}
+                    {fases.map((col) => <td key={col.id} style={{ padding: 4, textAlign: "center", color: "#444" }}>{cards.filter((c) => (c.grupo || "—") === g && c.status === col.id).length || "·"}</td>)}
                     <td style={{ padding: 4, textAlign: "center", fontWeight: 800 }}>{cards.filter((c) => (c.grupo || "—") === g).length}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <div style={{ fontSize: 10, color: "#999", marginTop: 6 }}>Colunas na ordem das fases: {COLUNAS.map((c) => c.label).join(" → ")}.</div>
+          <div style={{ fontSize: 10, color: "#999", marginTop: 6 }}>Colunas na ordem das fases: {fases.map((c) => c.label).join(" → ")}.</div>
         </div>
       </div>
       <div style={{ fontSize: 11, color: "#999" }}>Valor estimado = melhor cotação com frete; sem cotação, usa o valor da última compra × quantidade com 10%.</div>
+    </div>
+  );
+}
+
+function EditarFases({ fases, cards, onFechar, onSalvo }) {
+  const [lista, setLista] = useState(() => fases.map((f) => ({ ...f })));
+  const [apagar, setApagar] = useState([]);
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState("");
+  const set = (i, k, v) => setLista((l) => l.map((f, j) => (j === i ? { ...f, [k]: v } : f)));
+  const mover = (i, d) => setLista((l) => {
+    const n = [...l]; const j = i + d;
+    if (j < 0 || j >= n.length) return l;
+    [n[i], n[j]] = [n[j], n[i]];
+    return n;
+  });
+  const unica = (i, k, v) => setLista((l) => l.map((f, j) => ({ ...f, [k]: j === i ? v : (v ? false : f[k]) })));
+  function nova() {
+    const id = "fase_" + Math.random().toString(36).slice(2, 8);
+    setLista((l) => [...l, { id, label: "Nova fase", cor: "#607d8b", ordem: l.length + 1, espera_aprovacao: false, libera_aprovacao: false, exige_aprovacao: false, final: false, _nova: true }]);
+  }
+  function remover(i) {
+    const f = lista[i];
+    const usados = cards.filter((c) => c.status === f.id).length;
+    if (usados > 0) { alert(`Há ${usados} card(s) nesta fase. Mova-os para outra fase antes de apagar.`); return; }
+    if (!window.confirm(`Apagar a fase "${f.label}"?`)) return;
+    if (!f._nova) setApagar((a) => [...a, f.id]);
+    setLista((l) => l.filter((_, j) => j !== i));
+  }
+  async function salvar() {
+    setErro("");
+    if (lista.length < 2) { setErro("Deixe pelo menos 2 fases."); return; }
+    if (lista.some((f) => !f.label.trim())) { setErro("Toda fase precisa de nome."); return; }
+    if (!lista.some((f) => f.final)) { setErro("Marque uma fase como final (compra concluída)."); return; }
+    setOcupado(true);
+    try {
+      const linhas = lista.map((f, i) => ({
+        id: f.id, label: f.label.trim(), cor: f.cor || "#9e9e9e", ordem: i + 1,
+        espera_aprovacao: !!f.espera_aprovacao, libera_aprovacao: !!f.libera_aprovacao, exige_aprovacao: !!f.exige_aprovacao, final: !!f.final,
+      }));
+      const { error } = await supabase.from("compras_fases").upsert(linhas);
+      if (error) throw new Error(error.message);
+      if (apagar.length) {
+        const { error: e2 } = await supabase.from("compras_fases").delete().in("id", apagar);
+        if (e2) throw new Error(e2.message);
+      }
+      onSalvo();
+    } catch (e) { setErro(e.message); }
+    setOcupado(false);
+  }
+  const mini = { background: "#eee", border: "none", borderRadius: 3, width: 24, height: 24, cursor: "pointer" };
+  const flag = (i, k, rot) => (
+    <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, color: "#444" }}>
+      <input type="checkbox" checked={!!lista[i][k]} onChange={(e) => (k === "libera_aprovacao" ? unica(i, k, e.target.checked) : set(i, k, e.target.checked))} /> {rot}
+    </label>
+  );
+  return (
+    <div onClick={onFechar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 1100, display: "flex", justifyContent: "center", alignItems: "flex-start", overflowY: "auto", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 10, width: "100%", maxWidth: 760, fontFamily: font, overflow: "hidden" }}>
+        <div style={{ background: "#111", color: "#fff", padding: "14px 22px", fontWeight: 800 }}>Fases do quadro de compras</div>
+        <div style={{ padding: 20, display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 12, color: "#777" }}>A ordem aqui é a ordem das colunas. As marcações dizem ao sistema como a aprovação do gestor funciona em cada fase.</div>
+          {lista.map((f, i) => (
+            <div key={f.id} style={{ border: "1px solid #e3e3e3", borderRadius: 8, padding: 10, borderLeft: `6px solid ${f.cor}` }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <button onClick={() => mover(i, -1)} style={mini} title="subir">↑</button>
+                <button onClick={() => mover(i, 1)} style={mini} title="descer">↓</button>
+                <input value={f.label} onChange={(e) => set(i, "label", e.target.value)} style={{ ...inp, flex: "1 1 220px", fontWeight: 700 }} />
+                <input type="color" value={f.cor || "#9e9e9e"} onChange={(e) => set(i, "cor", e.target.value)} style={{ width: 40, height: 32, border: "none", background: "none", cursor: "pointer" }} />
+                <button onClick={() => remover(i)} style={{ ...mini, width: "auto", padding: "0 10px", color: "#c00" }}>apagar</button>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 4, marginTop: 8 }}>
+                {flag(i, "espera_aprovacao", "Aqui o card espera a aprovação do gestor")}
+                {flag(i, "libera_aprovacao", "Quando o gestor aprova, o card vem para esta fase")}
+                {flag(i, "exige_aprovacao", "Só entra aqui com a aprovação do gestor")}
+                {flag(i, "final", "Fase final (compra concluída)")}
+              </div>
+            </div>
+          ))}
+          <button onClick={nova} style={{ background: "none", border: "1px dashed #999", borderRadius: 6, padding: "8px", cursor: "pointer", fontFamily: font }}>＋ Nova fase</button>
+          {erro && <div style={{ color: "#c00", fontSize: 13 }}>{erro}</div>}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button onClick={onFechar} style={{ background: "#eee", border: "none", borderRadius: 4, padding: "8px 16px", cursor: "pointer", fontFamily: font }}>Cancelar</button>
+            <button onClick={salvar} disabled={ocupado} style={{ background: "#111", color: "#39DF18", border: "none", borderRadius: 4, padding: "8px 20px", fontWeight: 800, cursor: "pointer", fontFamily: font }}>{ocupado ? "Salvando…" : "Salvar fases"}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NovoCard({ fases, grupos, usuario, onFechar, onCriado }) {
+  const [f, setF] = useState({ nome: "", grupo: "", codigo: "", especificacao: "", unidade: "Un", qtd: "", data: "", link: "", ultimo: "" });
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState("");
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const nec = parseFloat(f.qtd) || 0;
+  async function criar() {
+    setErro("");
+    if (!f.nome.trim()) { setErro("Informe o nome do insumo."); return; }
+    if (!(nec > 0)) { setErro("Informe a quantidade necessária."); return; }
+    setOcupado(true);
+    try {
+      const { data, error } = await supabase.from("compras_cards").insert({
+        ppi_nome: "Manual", mtr_id: f.codigo.trim() || `MANUAL-${Date.now().toString(36)}`,
+        nome: f.nome.trim(), grupo: f.grupo.trim() || null, especificacao: f.especificacao.trim() || null,
+        unidade: f.unidade.trim() || "Un", qtd_necessaria: nec, qtd_com_10: qtdCom10(nec, f.unidade),
+        data_necessaria: f.data || null, link: f.link.trim() || null, ultimo_valor: f.ultimo === "" ? null : parseFloat(f.ultimo),
+        cotacoes: [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()], status: (fases[0] || {}).id || "cotar", criado_por: usuario,
+      }).select().single();
+      if (error) throw new Error(error.message.includes("duplicate") ? "Já existe um card manual com este código." : error.message);
+      onCriado(data);
+    } catch (e) { setErro(e.message); }
+    setOcupado(false);
+  }
+  return (
+    <div onClick={onFechar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 1100, display: "flex", justifyContent: "center", alignItems: "flex-start", overflowY: "auto", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 10, width: "100%", maxWidth: 640, fontFamily: font, overflow: "hidden" }}>
+        <div style={{ background: "#111", color: "#fff", padding: "14px 22px", fontWeight: 800 }}>Novo card de compra (manual)</div>
+        <div style={{ padding: 20, display: "flex", flexDirection: "column", gap: 12 }}>
+          <Campo rotulo="Nome do insumo *"><input value={f.nome} onChange={(e) => set("nome", e.target.value)} style={inp} autoFocus /></Campo>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <Campo rotulo="Grupo" largura="1 1 200px">
+              <input list="grupos-compras" value={f.grupo} onChange={(e) => set("grupo", e.target.value)} style={inp} placeholder="escolha ou digite" />
+              <datalist id="grupos-compras">{grupos.map((g) => <option key={g} value={g} />)}</datalist>
+            </Campo>
+            <Campo rotulo="Código do insumo (se houver)" largura="1 1 160px"><input value={f.codigo} onChange={(e) => set("codigo", e.target.value)} style={inp} placeholder="ex.: 279" /></Campo>
+          </div>
+          <Campo rotulo="Especificação / descrição"><textarea value={f.especificacao} onChange={(e) => set("especificacao", e.target.value)} rows={2} style={{ ...inp, resize: "vertical" }} /></Campo>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <Campo rotulo="Qtd necessária *" largura="1 1 120px"><input type="number" value={f.qtd} onChange={(e) => set("qtd", e.target.value)} style={inp} /></Campo>
+            <Campo rotulo="Qtd com 10%" largura="1 1 120px"><div style={{ ...inp, background: "#f3fbf1", fontWeight: 800, color: "#1a8a00" }}>{numFmt(qtdCom10(nec, f.unidade))}</div></Campo>
+            <Campo rotulo="Unidade" largura="1 1 100px"><input value={f.unidade} onChange={(e) => set("unidade", e.target.value)} style={inp} /></Campo>
+            <Campo rotulo="Data necessária" largura="1 1 150px"><input type="date" value={f.data} onChange={(e) => set("data", e.target.value)} style={inp} /></Campo>
+          </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <Campo rotulo="Link / referência" largura="2 1 260px"><input value={f.link} onChange={(e) => set("link", e.target.value)} style={inp} /></Campo>
+            <Campo rotulo="Valor da última compra (unit.)" largura="1 1 170px"><input type="number" step="0.0001" value={f.ultimo} onChange={(e) => set("ultimo", e.target.value)} style={inp} /></Campo>
+          </div>
+          {erro && <div style={{ color: "#c00", fontSize: 13 }}>{erro}</div>}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button onClick={onFechar} style={{ background: "#eee", border: "none", borderRadius: 4, padding: "8px 16px", cursor: "pointer", fontFamily: font }}>Cancelar</button>
+            <button onClick={criar} disabled={ocupado} style={{ background: "#111", color: "#39DF18", border: "none", borderRadius: 4, padding: "8px 20px", fontWeight: 800, cursor: "pointer", fontFamily: font }}>{ocupado ? "Criando…" : "Criar card"}</button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
