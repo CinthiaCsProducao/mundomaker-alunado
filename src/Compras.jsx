@@ -30,6 +30,24 @@ function Avatar({ nome, email, tam = 24 }) {
     <span title={nome || email} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: tam, height: tam, borderRadius: "50%", background: corAvatar(email || nome), color: "#fff", fontSize: tam * 0.42, fontWeight: 800, flexShrink: 0 }}>{iniciais(nome || email)}</span>
   );
 }
+// Campo em reais: só dígitos; a vírgula entra sozinha (digitou 1250 = R$ 12,50)
+function MoedaInput({ value, onChange, style, placeholder }) {
+  const n = value === "" || value === null || value === undefined ? null : parseFloat(value);
+  const vazio = n === null || Number.isNaN(n);
+  let casas = 2;
+  if (!vazio) {
+    const t = String(n); const i = t.indexOf(".");
+    if (i >= 0) casas = Math.min(5, Math.max(2, t.length - i - 1)); // preserva valores importados com mais casas
+  }
+  const texto = vazio ? "" : n.toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: casas, maximumFractionDigits: casas });
+  return (
+    <input inputMode="numeric" value={texto} placeholder={placeholder || "R$ 0,00"} style={style}
+      onChange={(e) => {
+        const dig = e.target.value.replace(/\D/g, "");
+        onChange(dig ? parseInt(dig, 10) / Math.pow(10, casas) : "");
+      }} />
+  );
+}
 const COTACAO_VAZIA = () => ({ fornecedor: "", link: "", valor_unit: "", qtd: "", frete: "", prazo: "" });
 
 // Melhor cotação = menor (valor unitário × quantidade + frete) entre as preenchidas
@@ -244,18 +262,33 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
   }));
   const [salvando, setSalvando] = useState(false);
   const [movs, setMovs] = useState([]);
+  const [alts, setAlts] = useState([]);
   useEffect(() => {
     let vivo = true;
     supabase.from("compras_movimentos").select("*").eq("card_id", card.id).order("em", { ascending: true })
       .then(({ data }) => { if (vivo) setMovs(data || []); });
     return () => { vivo = false; };
   }, [card.id, card.status]);
+  useEffect(() => {
+    let vivo = true;
+    supabase.from("compras_alteracoes").select("*").eq("card_id", card.id).order("em", { ascending: true })
+      .then(({ data }) => { if (vivo) setAlts(data || []); });
+    return () => { vivo = false; };
+  }, [card.id, card.qtd_necessaria]);
+  const quem = (email) => (email ? ((responsaveis || []).find((r) => r.email === email) || {}).nome || email : "");
+  const historico = [
+    ...movs.map((m) => ({ id: "m" + m.id, em: m.em, txt: <>{m.de ? `${nomeFase(m.de, fases)} → ` : "criado em "}<b>{nomeFase(m.para, fases)}</b></>, por: m.por })),
+    ...alts.map((a) => ({ id: "a" + a.id, em: a.em, txt: <>Qtd necessária: <b>{numFmt(a.de)}</b> → <b>{numFmt(a.para)}</b></>, por: a.por })),
+  ].sort((x, y) => new Date(x.em) - new Date(y.em));
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
   const setCot = (i, k, v) => setF((x) => ({ ...x, cotacoes: x.cotacoes.map((c, j) => (j === i ? { ...c, [k]: v } : c)) }));
   const qNec = parseFloat(f.qtd_necessaria) || 0;
   const q10 = qtdCom10(qNec, f.unidade);
   const { linhas, melhor } = analisarCotacoes(f.cotacoes);
   const ultimo = parseFloat(f.ultimo_valor);
+  // saldo após a compra = necessidade − quantidade comprada (quantidade cotada real da melhor cotação)
+  const qComprada = melhor ? (parseFloat(f.cotacoes[melhor.i].qtd) || 0) : 0;
+  const saldoApos = Math.round((qNec - qComprada) * 100) / 100;
 
   async function salvar() {
     setSalvando(true);
@@ -330,14 +363,15 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
             <Campo rotulo="Qtd com 10%" largura="1 1 130px"><div style={{ ...inp, background: "#f3fbf1", fontWeight: 800, color: "#1a8a00" }}>{numFmt(q10)}</div></Campo>
             <Campo rotulo="Unidade de medida" largura="1 1 110px"><input value={f.unidade} onChange={(e) => set("unidade", e.target.value)} style={inp} /></Campo>
             <Campo rotulo="Data necessária" largura="1 1 150px"><input type="date" value={f.data_necessaria} onChange={(e) => set("data_necessaria", e.target.value)} style={inp} /></Campo>
-            <Campo rotulo="Valor da última compra (unit.)" largura="1 1 170px"><input type="number" step="0.0001" value={f.ultimo_valor} onChange={(e) => set("ultimo_valor", e.target.value)} style={inp} /></Campo>
+            <Campo rotulo="Valor da última compra (unit.)" largura="1 1 170px"><MoedaInput value={f.ultimo_valor} onChange={(v) => set("ultimo_valor", v)} style={inp} /></Campo>
           </div>
 
           <div style={{ background: "#f7f7f7", borderRadius: 6, padding: "10px 14px", fontSize: 12, color: "#555", display: "flex", gap: 18, flexWrap: "wrap" }}>
             <span>Demanda do PPI: <b>{numFmt(card.demanda_ppi)} {card.unidade}</b></span>
             <span>Estoque: <b>{numFmt(card.estoque)}</b></span>
-            <span>Reservado: <b>{numFmt(card.reserva)}</b></span>
-            <span>Saldo pós compra: <b style={{ color: "#c00" }}>{numFmt(card.saldo_pos)}</b></span>
+            <span>Qtd comprada (melhor cotação): <b>{numFmt(qComprada)} {f.unidade}</b></span>
+            <span>Saldo após a compra: <b style={{ color: saldoApos === 0 ? "#1a8a00" : saldoApos > 0 ? "#c00" : "#b36f00" }}>{numFmt(saldoApos)}</b>
+              <span style={{ color: "#999" }}> {saldoApos === 0 ? "(atende)" : saldoApos > 0 ? "(ainda falta)" : "(sobra)"}</span></span>
             {card.linhas && <span>Linhas: <b>{card.linhas}</b></span>}
           </div>
 
@@ -378,10 +412,10 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
                           <input value={c.fornecedor} onChange={(e) => setCot(i, "fornecedor", e.target.value)} placeholder="Fornecedor" style={{ ...inp, marginBottom: 4 }} />
                           <input value={c.link} onChange={(e) => setCot(i, "link", e.target.value)} placeholder="Link do site (opcional)" style={{ ...inp, fontSize: 11 }} />
                         </td>
-                        <td style={{ padding: 6, width: 100 }}><input type="number" step="0.0001" value={c.valor_unit} onChange={(e) => setCot(i, "valor_unit", e.target.value)} style={inp} /></td>
+                        <td style={{ padding: 6, width: 100 }}><MoedaInput value={c.valor_unit} onChange={(v) => setCot(i, "valor_unit", v)} style={inp} /></td>
                         <td style={{ padding: 6, width: 100 }}><input type="number" value={c.qtd} placeholder={String(q10)} onChange={(e) => setCot(i, "qtd", e.target.value)} style={inp} /></td>
                         <td style={{ padding: 6, width: 100, fontWeight: 700 }}>{l && l.ok ? brl(l.total) : "—"}</td>
-                        <td style={{ padding: 6, width: 90 }}><input type="number" step="0.01" value={c.frete} onChange={(e) => setCot(i, "frete", e.target.value)} style={inp} /></td>
+                        <td style={{ padding: 6, width: 90 }}><MoedaInput value={c.frete} onChange={(v) => setCot(i, "frete", v)} style={inp} /></td>
                         <td style={{ padding: 6, width: 120 }}><input value={c.prazo} onChange={(e) => setCot(i, "prazo", e.target.value)} placeholder="ex.: 5 dias" style={inp} /></td>
                         <td style={{ padding: 6, width: 110, fontWeight: 800, color: eMelhor ? "#1a8a00" : "#111" }}>{l && l.ok ? brl(l.geral) : "—"}</td>
                       </tr>
@@ -413,12 +447,12 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
             <textarea value={f.comparativo} onChange={(e) => set("comparativo", e.target.value)} rows={3} style={{ ...inp, resize: "vertical" }} placeholder="Por que esta opção? Qualidade, prazo, risco…" />
           </Campo>
 
-          {movs.length > 0 && (
+          {historico.length > 0 && (
             <div>
-              <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", color: "#111", marginBottom: 6 }}>Histórico de fases</div>
+              <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", color: "#111", marginBottom: 6 }}>Histórico do card (fases e alterações)</div>
               <div style={{ fontSize: 12, color: "#555", display: "flex", flexDirection: "column", gap: 2 }}>
-                {movs.map((m) => (
-                  <div key={m.id}>{new Date(m.em).toLocaleString("pt-BR")} — {m.de ? `${nomeFase(m.de, fases)} → ` : "criado em "}<b>{nomeFase(m.para, fases)}</b>{m.por ? ` · ${m.por}` : ""}</div>
+                {historico.map((h) => (
+                  <div key={h.id}>{new Date(h.em).toLocaleString("pt-BR")} — {h.txt}{h.por ? ` · ${quem(h.por)}` : ""}</div>
                 ))}
               </div>
             </div>
@@ -862,7 +896,7 @@ function NovoCard({ fases, grupos, usuario, nome, onFechar, onCriado }) {
           </div>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
             <Campo rotulo="Link / referência" largura="2 1 260px"><input value={f.link} onChange={(e) => set("link", e.target.value)} style={inp} /></Campo>
-            <Campo rotulo="Valor da última compra (unit.)" largura="1 1 170px"><input type="number" step="0.0001" value={f.ultimo} onChange={(e) => set("ultimo", e.target.value)} style={inp} /></Campo>
+            <Campo rotulo="Valor da última compra (unit.)" largura="1 1 170px"><MoedaInput value={f.ultimo} onChange={(v) => set("ultimo", v)} style={inp} /></Campo>
           </div>
           {erro && <div style={{ color: "#c00", fontSize: 13 }}>{erro}</div>}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
