@@ -1969,6 +1969,7 @@ export default function Dashboard() {
   const [senhaStep, setSenhaStep]       = useState("login"); // "login"|"ajuda"
   const [msgLogin, setMsgLogin]         = useState("");
   const [menuAberto, setMenuAberto]   = useState(false);
+  const [gruposAbertos, setGruposAbertos] = useState({});   // grupos do menu que estão expandidos
   const [profTab, setProfTab]           = useState("");   // professor com acesso a TechLab e Curso Maker
   const [definindoSenha, setDefinindoSenha] = useState(false);
   const [novaSenha, setNovaSenha]       = useState("");
@@ -2470,7 +2471,7 @@ export default function Dashboard() {
         <div className="mm-acoes" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <SinoNotificacoes tema="claro" onAbrirMapeamentos={() => setView("mapeamentos")} />
           <div style={{ position: "relative" }}>
-            <button onClick={() => setMenuAberto(m => !m)}
+            <button onClick={() => { if (!menuAberto) { const g = itensMenu.find(x => x.itens.some(i => i.id === view)); setGruposAbertos(g ? { [g.grupo]: true } : {}); } setMenuAberto(m => !m); }}
               style={{ background: "#000", color: "#fff", border: "none", borderRadius: 4, padding: "9px 18px", fontSize: 13, fontWeight: 800, fontFamily: font, cursor: "pointer", whiteSpace: "nowrap" }}>
               ☰ Menu{itemAtual && itemAtual.id !== "dashboard" ? ` · ${itemAtual.label}` : ""}
             </button>
@@ -2480,8 +2481,11 @@ export default function Dashboard() {
                 <div style={{ position: "absolute", top: "calc(100% + 8px)", left: 0, zIndex: 901, background: "#fff", borderRadius: 8, boxShadow: "0 8px 28px rgba(0,0,0,.25)", minWidth: 250, maxHeight: "75vh", overflowY: "auto", padding: "6px 0" }}>
                   {itensMenu.map(g => (
                     <div key={g.grupo}>
-                      <div style={{ padding: "10px 18px 4px", fontSize: 10, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", color: "#888", fontFamily: font }}>{g.grupo}</div>
-                      {g.itens.map(i => (
+                      <button onClick={() => setGruposAbertos(o => ({ ...o, [g.grupo]: !o[g.grupo] }))}
+                        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", border: "none", background: "#fff", cursor: "pointer", padding: "11px 18px 6px", fontSize: 11, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", color: "#888", fontFamily: font, textAlign: "left" }}>
+                        <span>{g.grupo}</span><span style={{ fontSize: 10 }}>{gruposAbertos[g.grupo] ? "▾" : "▸"}</span>
+                      </button>
+                      {gruposAbertos[g.grupo] && g.itens.map(i => (
                         <button key={i.id} onClick={() => { if (i.id === "romaneio") setPedidoRomaneio(null); setView(i.id); setMenuAberto(false); }}
                           style={{ display: "block", width: "100%", textAlign: "left", border: "none", cursor: "pointer", padding: "10px 18px", fontSize: 14, fontFamily: font,
                             background: view === i.id ? "#39DF18" : "#fff", color: "#111", fontWeight: view === i.id ? 800 : 600 }}>
