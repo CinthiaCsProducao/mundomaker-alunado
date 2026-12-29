@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
+import Estoque from "./Estoque";
 import { supabase } from "./supabaseClient";
 import { lerPPI, qtdNecessaria, qtdCom10, projetosDoInsumo } from "./comprasPPI";
 
@@ -197,14 +198,16 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
       </div>
 
       <div style={{ display: "flex", gap: 4, marginBottom: 14, borderBottom: "2px solid #ddd" }}>
-        {[["quadro", "Quadro"], ...(vm ? [["solicitacoes", "Solicitações"]] : []), ["dashboard", "Dashboard"], ...(vm ? [] : [["arquivos", "Arquivos do PPI"]])].map(([id, rot]) => (
+        {[["quadro", "Quadro"], ...(vm ? [["solicitacoes", "Solicitações"], ["estoque", "Estoque"]] : []), ["dashboard", "Dashboard"], ...(vm ? [] : [["arquivos", "Arquivos do PPI"]])].map(([id, rot]) => (
           <button key={id} onClick={() => setAba(id)}
             style={{ background: aba === id ? "#111" : "transparent", color: aba === id ? "#39DF18" : "#555", border: "none", borderRadius: "6px 6px 0 0", padding: "8px 18px", fontWeight: 800, fontSize: 13, fontFamily: font, cursor: "pointer" }}>{rot}</button>
         ))}
       </div>
 
       {erro && <div style={{ color: "#c00", marginBottom: 12 }}>{erro}</div>}
-      {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "solicitacoes" ? (
+      {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "estoque" && vm ? (
+        <Estoque cards={cards} fases={fases} onAbrirCard={(id) => { setAberto(id); }} />
+      ) : aba === "solicitacoes" ? (
         <Solicitacoes cards={cards} fases={fases} onAbrir={setAberto} onAdicionar={adicionarItem} />
       ) : aba === "dashboard" ? (
         <DashboardCompras cards={cards} fases={fases} movimentos={movimentos} onAbrir={setAberto} />
