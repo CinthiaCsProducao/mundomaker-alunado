@@ -59,6 +59,21 @@ function removerAcentos(str) {
     .replace(/[ÓÒÕÔÖ]/g, "o").replace(/[ÚÙÛÜ]/g, "u").replace(/[Ç]/g, "c");
 }
 
+// Regra de caixas base: padrão 1 caixa a cada 4 alunos.
+// Exceções: Colégio Belo Futuro = 1 a cada 3 alunos; projetos Produsom e Resgate em ação = 1 projeto por aluno.
+const normRegra = (x) => removerAcentos(String(x || "").toLowerCase()).replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+const PROJETOS_UM_POR_ALUNO = ["produsom", "resgate em acao"];
+function divisorBase(escolaNome, projeto) {
+  const p = normRegra(projeto);
+  if (PROJETOS_UM_POR_ALUNO.some((x) => p.includes(x))) return 1;
+  if (normRegra(escolaNome).includes("belo futuro")) return 3;
+  return 4;
+}
+const caixasBase = (turmas, escolaNome, projeto) => {
+  const d = divisorBase(escolaNome, projeto);
+  return (turmas || []).reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / d), 0);
+};
+
 function categorizarSegmento(serie) {
   const s = removerAcentos((serie || "").toLowerCase());
   // Ensino Médio primeiro: "1º ano EM" começa como "1º ano" e cairia no Fundamental 1
@@ -959,9 +974,9 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
 
   const TURMA_LABELS = ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P"];
 
-  function calcularComplementar(projeto, serie, numSalas) {
+  function calcularComplementar(projeto, serie, numSalas, escolaNome) {
     const p         = removerAcentos((projeto || "").toLowerCase().trim()).replace(/[^a-z0-9 ]/g, "").trim();
-    const base      = serie.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0);
+    const base      = caixasBase(serie.turmas, escolaNome, projeto);
     const numTurmas = serie.turmas.length;
     if (p === "nascer do sol"           || p === "here comes the sun")   return numSalas || 0;
     if (p === "nossa agua"              || p === "sustainable me")        return 1;
@@ -978,7 +993,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
   }
 
   const projDe = (sr) => sr.introNome || projetos[sr.gcId] || "";
-  const compDe = (sr, escola) => sr.introNome ? 0 : calcularComplementar(projetos[sr.gcId] || "", sr, escola.numSalas);
+  const compDe = (sr, escola) => sr.introNome ? 0 : calcularComplementar(projetos[sr.gcId] || "", sr, escola.numSalas, escola.nome);
 
   async function salvarProjeto(gcId, valor) {
     await supabase.from("grade_classes").update({ projeto: valor }).eq("id", gcId);
@@ -1059,11 +1074,11 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
   let totalProfGeral   = 0;
   let totalCompGeral   = 0;
   filtrados.forEach(e => e.series.forEach(s => {
-    if (s.introNome) { totalBaseGeral += s.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0); return; }
+    if (s.introNome) { totalBaseGeral += caixasBase(s.turmas, e.nome, projDe(s)); return; }
     totalAlunosGeral += s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-    totalBaseGeral   += s.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0);
+    totalBaseGeral   += caixasBase(s.turmas, e.nome, projDe(s));
     totalProfGeral   += 1;
-    const comp = calcularComplementar(projetos[s.gcId] || "", s, e.numSalas);
+    const comp = calcularComplementar(projetos[s.gcId] || "", s, e.numSalas, e.nome);
     if (typeof comp === "number") totalCompGeral += comp;
   }));
 
@@ -1074,7 +1089,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       const nome = (projDe(sr) || "").trim() || "(sem projeto definido)";
       const chave = removerAcentos(nome.toLowerCase()).replace(/[^a-z0-9 ]/g, "").trim() || nome;
       const alunos = sr.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-      const base   = sr.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0);
+      const base   = caixasBase(sr.turmas, e.nome, projDe(sr));
       const comp   = Number(compDe(sr, e)) || 0;
       const m = mapa[chave] || (mapa[chave] = { nome, introdutorio: !!sr.introNome, escolas: new Set(), alunos: 0, base: 0, comp: 0, prof: 0 });
       m.escolas.add(e.id);
@@ -1131,7 +1146,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
           return `<td style="text-align:center;padding:5px 10px;border:1px solid #ddd;">${t ? t.num_alunos : ""}</td>`;
         }).join("");
         const tot  = s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-        const base = s.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0);
+        const base = caixasBase(s.turmas, escola.nome, projDe(s));
         const proj = projDe(s) + (s.introNome ? " (Introdutório)" : "");
         const comp = compDe(s, escola);
         rows += `
@@ -1166,7 +1181,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       </head><body>
       <button class="print-btn" onclick="window.print()">Imprimir / Salvar como PDF</button>
       <h1>Mundo Maker — Inspiramaker | MakerLab Oficina</h1>
-      <p>Gerado em ${new Date().toLocaleDateString("pt-BR")} — 1 caixa a cada 4 alunos (arredondado para cima)</p>
+      <p>Gerado em ${new Date().toLocaleDateString("pt-BR")} — 1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno)</p>
       <table>
         <thead>
           <tr>
@@ -1209,7 +1224,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       const cabecalho = ["Idioma", "Escola/Turma", "Projeto", "Ano Escolar", ...turmaCols, "Alunado Total", "Base", "Professor", "Complementar"];
 
       ws.addRow(["Mundo Maker — Inspiramaker | MakerLab Oficina"]).font = { bold: true, size: 14 };
-      ws.addRow([`Gerado em ${new Date().toLocaleDateString("pt-BR")} — 1 caixa a cada 4 alunos (arredondado para cima)`]).font = { italic: true, color: { argb: "FF888888" }, size: 10 };
+      ws.addRow([`Gerado em ${new Date().toLocaleDateString("pt-BR")} — 1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno)`]).font = { italic: true, color: { argb: "FF888888" }, size: 10 };
       ws.addRow([]);
 
       const head = ws.addRow(cabecalho);
@@ -1226,7 +1241,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       filtrados.forEach(escola => {
         escola.series.forEach((s, si) => {
           const tot  = s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-          const base = s.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0);
+          const base = caixasBase(s.turmas, escola.nome, projDe(s));
           const comp = compDe(s, escola);
           const linha = ws.addRow([
             si === 0 ? escola.idioma : "",
@@ -1276,7 +1291,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
           Voltar ao Dashboard
         </button>
         <div style={{ fontSize: 26, fontWeight: 800, color: "#111" }}>Inspiramaker</div>
-        <div style={{ fontSize: 13, color: "#666", marginTop: 4 }}>MakerLab Oficina — 1 caixa para cada grupo de 4 alunos (arredondado para cima)
+        <div style={{ fontSize: 13, color: "#666", marginTop: 4 }}>MakerLab Oficina — 1 caixa para cada grupo de 4 alunos (arredondado para cima) · Belo Futuro: grupos de 3 · Produsom e Resgate em ação: 1 por aluno
           <span style={{ marginLeft: 12, color: "#999" }}>Atualiza sozinho · última: {atualizadoEm || "—"}</span>
           <button onClick={() => carregar(true)} style={{ marginLeft: 10, background: "none", border: "1px solid #ccc", borderRadius: 4, padding: "2px 10px", fontSize: 12, cursor: "pointer", fontFamily: font }}>↻ Atualizar</button>
         </div>
@@ -1410,7 +1425,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
                   ) : filtrados.map(escola =>
                     escola.series.map((s, si) => {
                       const tot    = s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-                      const base   = s.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0);
+                      const base   = caixasBase(s.turmas, escola.nome, projDe(s));
                       const comp   = compDe(s, escola);
                       const primeiro = si === 0;
                       const ultimo   = si === escola.series.length - 1;
@@ -1427,7 +1442,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
                                   serie: sr.serie,
                                   projeto: projDe(sr),
                                   introdutorio: !!sr.introNome,
-                                  base: sr.turmas.reduce((a, t) => a + Math.ceil((t.num_alunos || 0) / 4), 0),
+                                  base: caixasBase(sr.turmas, escola.nome, projDe(sr)),
                                   comp: Number(compDe(sr, escola)) || 0,
                                   prof: 1,
                                 })),
