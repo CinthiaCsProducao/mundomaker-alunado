@@ -948,7 +948,16 @@ function chaveSerieSimples(t) {
   return "ef" + n;
 }
 
-function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
+function InspiramakerDashboard({ onVoltar, onGerarRomaneio, modo = "oficina" }) {
+  const ehClass = modo === "class";
+  const nomeAba = ehClass ? "Class" : "Inspiramaker";
+  const progRot = ehClass ? "MakerLab Class" : "MakerLab Oficina";
+  const rotComp = ehClass ? "Caixa coletiva" : "Complementar";
+  const legenda = ehClass
+    ? "1 projeto por aluno; caixa coletiva: 1 para cada 7 alunos da série (arredondado para cima)"
+    : "1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno)";
+  // Class: 1 caixa base por aluno; Oficina: regra de divisão (4, ou 3 no Belo Futuro, ou 1 por aluno nos projetos Produsom/Resgate)
+  const cxBase = (turmas, escolaNome, projeto) => (ehClass ? (turmas || []).reduce((a, t) => a + (t.num_alunos || 0), 0) : caixasBase(turmas, escolaNome, projeto));
   const [dados, setDados]       = useState([]);
   const [loading, setLoading]   = useState(true);
   const [busca, setBusca]       = useState("");
@@ -976,7 +985,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
 
   function calcularComplementar(projeto, serie, numSalas, escolaNome) {
     const p         = removerAcentos((projeto || "").toLowerCase().trim()).replace(/[^a-z0-9 ]/g, "").trim();
-    const base      = caixasBase(serie.turmas, escolaNome, projeto);
+    const base      = cxBase(serie.turmas, escolaNome, projeto);
     const numTurmas = serie.turmas.length;
     if (p === "nascer do sol"           || p === "here comes the sun")   return numSalas || 0;
     if (p === "nossa agua"              || p === "sustainable me")        return 1;
@@ -993,7 +1002,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
   }
 
   const projDe = (sr) => sr.introNome || projetos[sr.gcId] || "";
-  const compDe = (sr, escola) => sr.introNome ? 0 : calcularComplementar(projetos[sr.gcId] || "", sr, escola.numSalas, escola.nome);
+  const compDe = (sr, escola) => sr.introNome ? 0 : ehClass ? Math.ceil(sr.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0) / 7) : calcularComplementar(projetos[sr.gcId] || "", sr, escola.numSalas, escola.nome);
 
   async function salvarProjeto(gcId, valor) {
     await supabase.from("grade_classes").update({ projeto: valor }).eq("id", gcId);
@@ -1002,7 +1011,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
   const carregar = useCallback(async (silencioso = false) => {
       if (!silencioso) setLoading(true);
       const { data: schools } = await supabase.from("schools").select("*")
-        .in("programa", ["MakerLab Oficina", "MakerLab Oficina Inventores do Futuro"]).order("nome");
+        .in("programa", ehClass ? ["MakerLab Class"] : ["MakerLab Oficina", "MakerLab Oficina Inventores do Futuro"]).order("nome");
 
       const { data: histories } = await supabase.from("alunado_history")
         .select("school_id, data_submissao").order("data_submissao", { ascending: false });
@@ -1061,7 +1070,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       setDados(resultado);
       setLoading(false);
       setAtualizadoEm(horaAgora());
-  }, []);
+  }, [ehClass]);
   useEffect(() => { carregar(false); }, [carregar]);
   useAutoAtualizar(() => carregar(true), 30000);
 
@@ -1074,11 +1083,11 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
   let totalProfGeral   = 0;
   let totalCompGeral   = 0;
   filtrados.forEach(e => e.series.forEach(s => {
-    if (s.introNome) { totalBaseGeral += caixasBase(s.turmas, e.nome, projDe(s)); return; }
+    if (s.introNome) { totalBaseGeral += cxBase(s.turmas, e.nome, projDe(s)); return; }
     totalAlunosGeral += s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-    totalBaseGeral   += caixasBase(s.turmas, e.nome, projDe(s));
+    totalBaseGeral   += cxBase(s.turmas, e.nome, projDe(s));
     totalProfGeral   += 1;
-    const comp = calcularComplementar(projetos[s.gcId] || "", s, e.numSalas, e.nome);
+    const comp = compDe(s, e);
     if (typeof comp === "number") totalCompGeral += comp;
   }));
 
@@ -1089,7 +1098,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       const nome = (projDe(sr) || "").trim() || "(sem projeto definido)";
       const chave = removerAcentos(nome.toLowerCase()).replace(/[^a-z0-9 ]/g, "").trim() || nome;
       const alunos = sr.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-      const base   = caixasBase(sr.turmas, e.nome, projDe(sr));
+      const base   = cxBase(sr.turmas, e.nome, projDe(sr));
       const comp   = Number(compDe(sr, e)) || 0;
       const m = mapa[chave] || (mapa[chave] = { nome, introdutorio: !!sr.introNome, escolas: new Set(), alunos: 0, base: 0, comp: 0, prof: 0 });
       m.escolas.add(e.id);
@@ -1112,10 +1121,10 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       const { saveAs } = await import("file-saver");
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet("Projeção por projeto");
-      ws.addRow(["Mundo Maker — Projeção por projeto | MakerLab Oficina"]).font = { bold: true, size: 14 };
+      ws.addRow([`Mundo Maker — Projeção por projeto | ${progRot}`]).font = { bold: true, size: 14 };
       ws.addRow([`Gerado em ${new Date().toLocaleDateString("pt-BR")}${busca ? ` — filtro: "${busca}"` : ""}`]).font = { italic: true, color: { argb: "FF888888" }, size: 10 };
       ws.addRow([]);
-      const cab = ws.addRow(["Projeto", "Escolas", "Caixa Base", "Complementar", "Professor", "Total de caixas"]);
+      const cab = ws.addRow(["Projeto", "Escolas", "Caixa Base", rotComp, "Professor", "Total de caixas"]);
       cab.eachCell(c => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF111111" } }; c.alignment = { horizontal: "center" }; });
       projecaoLinhas.forEach(l => {
         const r = ws.addRow([l.nome + (l.introdutorio ? " (Introdutório)" : ""), l.escolas, l.base, l.comp, l.prof, l.base + l.comp + l.prof]);
@@ -1146,7 +1155,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
           return `<td style="text-align:center;padding:5px 10px;border:1px solid #ddd;">${t ? t.num_alunos : ""}</td>`;
         }).join("");
         const tot  = s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-        const base = caixasBase(s.turmas, escola.nome, projDe(s));
+        const base = cxBase(s.turmas, escola.nome, projDe(s));
         const proj = projDe(s) + (s.introNome ? " (Introdutório)" : "");
         const comp = compDe(s, escola);
         rows += `
@@ -1168,7 +1177,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
     win.document.write(`
       <!DOCTYPE html><html><head>
       <meta charset="UTF-8">
-      <title>Inspiramaker — MakerLab Oficina</title>
+      <title>${nomeAba} — ${progRot}</title>
       <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body { font-family: Arial, sans-serif; font-size: 12px; color: #111; padding: 20px; }
@@ -1180,8 +1189,8 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       </style>
       </head><body>
       <button class="print-btn" onclick="window.print()">Imprimir / Salvar como PDF</button>
-      <h1>Mundo Maker — Inspiramaker | MakerLab Oficina</h1>
-      <p>Gerado em ${new Date().toLocaleDateString("pt-BR")} — 1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno)</p>
+      <h1>Mundo Maker — ${nomeAba} | ${progRot}</h1>
+      <p>Gerado em ${new Date().toLocaleDateString("pt-BR")} — ${legenda}</p>
       <table>
         <thead>
           <tr>
@@ -1193,7 +1202,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
             <th style="padding:6px 10px;background:#111;color:#fff;border:1px solid #333;text-align:center;">Alunado Total</th>
             <th style="padding:6px 10px;background:#39DF18;color:#000;border:1px solid #333;text-align:center;font-style:italic;">Base</th>
             <th style="padding:6px 10px;background:#111;color:#fff;border:1px solid #333;text-align:center;">Professor</th>
-            <th style="padding:6px 10px;background:#FFA300;color:#000;border:1px solid #333;text-align:center;font-style:italic;">Complementar</th>
+            <th style="padding:6px 10px;background:#FFA300;color:#000;border:1px solid #333;text-align:center;font-style:italic;">${rotComp}</th>
           </tr>
         </thead>
         <tbody>${rows}</tbody>
@@ -1218,30 +1227,30 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
       const ExcelJS = (await import("exceljs")).default;
       const { saveAs } = await import("file-saver");
       const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet("Inspiramaker");
+      const ws = wb.addWorksheet(nomeAba);
 
       const turmaCols = TURMA_LABELS.slice(0, maxTurmas);
-      const cabecalho = ["Idioma", "Escola/Turma", "Projeto", "Ano Escolar", ...turmaCols, "Alunado Total", "Base", "Professor", "Complementar"];
+      const cabecalho = ["Idioma", "Escola/Turma", "Projeto", "Ano Escolar", ...turmaCols, "Alunado Total", "Base", "Professor", rotComp];
 
-      ws.addRow(["Mundo Maker — Inspiramaker | MakerLab Oficina"]).font = { bold: true, size: 14 };
-      ws.addRow([`Gerado em ${new Date().toLocaleDateString("pt-BR")} — 1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno)`]).font = { italic: true, color: { argb: "FF888888" }, size: 10 };
+      ws.addRow([`Mundo Maker — ${nomeAba} | ${progRot}`]).font = { bold: true, size: 14 };
+      ws.addRow([`Gerado em ${new Date().toLocaleDateString("pt-BR")} — ${legenda}`]).font = { italic: true, color: { argb: "FF888888" }, size: 10 };
       ws.addRow([]);
 
       const head = ws.addRow(cabecalho);
       head.eachCell((cell, col) => {
         const nome = cabecalho[col - 1];
-        cell.font = { bold: true, color: { argb: nome === "Base" || nome === "Complementar" ? "FF000000" : "FFFFFFFF" } };
-        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: nome === "Base" ? "FF39DF18" : nome === "Complementar" ? "FFFFA300" : "FF111111" } };
+        cell.font = { bold: true, color: { argb: nome === "Base" || nome === rotComp ? "FF000000" : "FFFFFFFF" } };
+        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: nome === "Base" ? "FF39DF18" : nome === rotComp ? "FFFFA300" : "FF111111" } };
         cell.alignment = { horizontal: "center", vertical: "middle" };
       });
 
       const colBase = cabecalho.indexOf("Base") + 1;
-      const colComp = cabecalho.indexOf("Complementar") + 1;
+      const colComp = cabecalho.indexOf(rotComp) + 1;
 
       filtrados.forEach(escola => {
         escola.series.forEach((s, si) => {
           const tot  = s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-          const base = caixasBase(s.turmas, escola.nome, projDe(s));
+          const base = cxBase(s.turmas, escola.nome, projDe(s));
           const comp = compDe(s, escola);
           const linha = ws.addRow([
             si === 0 ? escola.idioma : "",
@@ -1277,7 +1286,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
 
       const buffer = await wb.xlsx.writeBuffer();
       const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-      saveAs(blob, `Inspiramaker_${new Date().toLocaleDateString("pt-BR").replace(/\//g, "-")}.xlsx`);
+      saveAs(blob, `${nomeAba}_${new Date().toLocaleDateString("pt-BR").replace(/\//g, "-")}.xlsx`);
     } catch (e) {
       console.error(e);
       alert("Erro ao gerar Excel: " + e.message);
@@ -1290,8 +1299,8 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
         <button onClick={onVoltar} style={{ background: "none", border: "none", color: "#666", fontSize: 13, cursor: "pointer", fontFamily: font, padding: 0, marginBottom: 8, display: "block" }}>
           Voltar ao Dashboard
         </button>
-        <div style={{ fontSize: 26, fontWeight: 800, color: "#111" }}>Inspiramaker</div>
-        <div style={{ fontSize: 13, color: "#666", marginTop: 4 }}>MakerLab Oficina — 1 caixa para cada grupo de 4 alunos (arredondado para cima) · Belo Futuro: grupos de 3 · Produsom e Resgate em ação: 1 por aluno
+        <div style={{ fontSize: 26, fontWeight: 800, color: "#111" }}>{nomeAba}</div>
+        <div style={{ fontSize: 13, color: "#666", marginTop: 4 }}>{progRot} — {legenda}
           <span style={{ marginLeft: 12, color: "#999" }}>Atualiza sozinho · última: {atualizadoEm || "—"}</span>
           <button onClick={() => carregar(true)} style={{ marginLeft: 10, background: "none", border: "1px solid #ccc", borderRadius: 4, padding: "2px 10px", fontSize: 12, cursor: "pointer", fontFamily: font }}>↻ Atualizar</button>
         </div>
@@ -1323,7 +1332,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
                     <th style={{ ...TH, textAlign: "left" }}>Projeto</th>
                     <th style={{ ...TH, textAlign: "center" }}>Escolas</th>
                     <th style={{ ...TH, textAlign: "right", color: "#39DF18", fontStyle: "italic" }}>Caixa base</th>
-                    <th style={{ ...TH, textAlign: "right", color: "#FFA300", fontStyle: "italic" }}>Complementar</th>
+                    <th style={{ ...TH, textAlign: "right", color: "#FFA300", fontStyle: "italic" }}>{rotComp}</th>
                     <th style={{ ...TH, textAlign: "right" }}>Professor</th>
                   </tr>
                 </thead>
@@ -1366,11 +1375,11 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16, marginBottom: 24 }}>
             <div style={{ background: "#111", borderRadius: 8, padding: "20px 24px" }}>
               <div style={{ fontSize: 40, fontWeight: 800, color: "#39DF18", lineHeight: 1 }}>{totalBaseGeral.toLocaleString("pt-BR")}</div>
-              <div style={{ fontSize: 11, color: "#aaa", textTransform: "uppercase", marginTop: 4 }}>Caixas Inspiramaker</div>
+              <div style={{ fontSize: 11, color: "#aaa", textTransform: "uppercase", marginTop: 4 }}>Caixas {nomeAba}</div>
             </div>
             <div style={{ background: "#FFA300", borderRadius: 8, padding: "20px 24px" }}>
               <div style={{ fontSize: 40, fontWeight: 800, color: "#000", lineHeight: 1 }}>{totalCompGeral.toLocaleString("pt-BR")}</div>
-              <div style={{ fontSize: 11, color: "#333", textTransform: "uppercase", marginTop: 4 }}>Total Complementar</div>
+              <div style={{ fontSize: 11, color: "#333", textTransform: "uppercase", marginTop: 4 }}>Total {rotComp}</div>
             </div>
             <div style={{ background: "#fff", borderRadius: 8, padding: "20px 24px", boxShadow: "0 1px 4px rgba(0,0,0,0.08)" }}>
               <div style={{ fontSize: 40, fontWeight: 800, color: "#111", lineHeight: 1 }}>{totalAlunosGeral.toLocaleString("pt-BR")}</div>
@@ -1421,11 +1430,11 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
                 </thead>
                 <tbody>
                   {filtrados.length === 0 ? (
-                    <tr><td colSpan={5 + labels.length} style={{ padding: 32, textAlign: "center", color: "#aaa" }}>Nenhuma escola MakerLab Oficina cadastrada.</td></tr>
+                    <tr><td colSpan={5 + labels.length} style={{ padding: 32, textAlign: "center", color: "#aaa" }}>Nenhuma escola {progRot} com alunos cadastrada.</td></tr>
                   ) : filtrados.map(escola =>
                     escola.series.map((s, si) => {
                       const tot    = s.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0);
-                      const base   = caixasBase(s.turmas, escola.nome, projDe(s));
+                      const base   = cxBase(s.turmas, escola.nome, projDe(s));
                       const comp   = compDe(s, escola);
                       const primeiro = si === 0;
                       const ultimo   = si === escola.series.length - 1;
@@ -1434,7 +1443,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
                           <td style={{ padding: "8px 14px", color: "#555", borderBottom: ultimo ? "2px solid #ddd" : "none" }}>{primeiro ? escola.idioma : ""}</td>
                           <td style={{ padding: "8px 14px", fontWeight: primeiro ? 700 : 400, color: "#111", borderBottom: ultimo ? "2px solid #ddd" : "none" }}>
                             {primeiro ? escola.nome : ""}
-                            {primeiro && onGerarRomaneio && (
+                            {primeiro && onGerarRomaneio && !ehClass && (
                               <button onClick={() => onGerarRomaneio({
                                 chave: `${escola.id}-${Date.now()}`,
                                 escola: escola.nome,
@@ -1442,7 +1451,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio }) {
                                   serie: sr.serie,
                                   projeto: projDe(sr),
                                   introdutorio: !!sr.introNome,
-                                  base: caixasBase(sr.turmas, escola.nome, projDe(sr)),
+                                  base: cxBase(sr.turmas, escola.nome, projDe(sr)),
                                   comp: Number(compDe(sr, escola)) || 0,
                                   prof: 1,
                                 })),
@@ -2409,6 +2418,7 @@ export default function Dashboard() {
     ] },
     { grupo: "Produção", itens: [
       { id: "inspiramaker", label: "Inspiramaker", show: !!perm.inspiramaker },
+      { id: "class", label: "Class", show: !!perm.inspiramaker },
       { id: "projecao", label: "Projeção de Material", show: !!perm.projecao },
       { id: "cortes", label: "Conf. Cortes", show: !!perm.projecao },
       { id: "conferencia", label: "Conferência Facilite", show: !!(perm.conferencia || isAdmin) },
@@ -2518,6 +2528,10 @@ export default function Dashboard() {
       {view === "inspiramaker" && (
         <InspiramakerDashboard onVoltar={() => setView("dashboard")}
           onGerarRomaneio={(pedido) => { setPedidoRomaneio(pedido); setView("romaneio"); }} />
+      )}
+
+      {view === "class" && perm.inspiramaker && (
+        <InspiramakerDashboard key="class" modo="class" onVoltar={() => setView("dashboard")} />
       )}
 
       {view === "baseescolas" && (
