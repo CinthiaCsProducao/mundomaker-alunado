@@ -942,6 +942,7 @@ function EscolasDashboard({ onVoltar }) {
 function chaveSerieSimples(t) {
   const x = String(t || "").toLowerCase();
   if (/(^|[^a-z0-9])g\s*4($|[^a-z0-9])|infantil\D*4($|\D)/.test(x)) return "g4";
+  if (/(^|[^a-z0-9])g\s*5($|[^a-z0-9])|infantil\D*5($|\D)/.test(x)) return "ei";   // G5 = Infantil G5 (não é o 5º ano)
   if (/infantil|^\s*ei\b|educa/.test(x)) return "ei";
   const n = (x.match(/\d/) || [""])[0];
   if (/m[eé]dio|\bem\b/.test(x)) return "em" + n;
