@@ -60,7 +60,7 @@ function removerAcentos(str) {
 }
 
 // Regra de caixas base: padrão 1 caixa a cada 4 alunos.
-// Exceções: Colégio Belo Futuro = 1 a cada 3 alunos; projetos Produsom e Resgate em ação = 1 projeto por aluno.
+// Exceções: Colégio Belo Futuro = 1 a cada 3 alunos; projetos Produsom e Resgate em ação = 1 projeto por aluno e complementar de 1 para cada 7 alunos.
 const normRegra = (x) => removerAcentos(String(x || "").toLowerCase()).replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
 const PROJETOS_UM_POR_ALUNO = ["produsom", "resgate em acao"];
 function divisorBase(escolaNome, projeto) {
@@ -955,7 +955,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio, modo = "oficina" }) 
   const rotComp = ehClass ? "Coletiva" : "Complementar";
   const legenda = ehClass
     ? "1 projeto por aluno; caixa coletiva: 1 para cada 7 alunos da série (arredondado para cima)"
-    : "1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno)";
+    : "1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno, complementar 1 a cada 7)";
   // Class: 1 caixa base por aluno; Oficina: regra de divisão (4, ou 3 no Belo Futuro, ou 1 por aluno nos projetos Produsom/Resgate)
   const cxBase = (turmas, escolaNome, projeto) => (ehClass ? (turmas || []).reduce((a, t) => a + (t.num_alunos || 0), 0) : caixasBase(turmas, escolaNome, projeto));
   const [dados, setDados]       = useState([]);
@@ -1002,7 +1002,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio, modo = "oficina" }) 
   }
 
   const projDe = (sr) => sr.introNome || projetos[sr.gcId] || "";
-  const compDe = (sr, escola) => sr.introNome ? 0 : ehClass ? Math.ceil(sr.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0) / 7) : calcularComplementar(projetos[sr.gcId] || "", sr, escola.numSalas, escola.nome);
+  const compDe = (sr, escola) => sr.introNome ? 0 : (ehClass || PROJETOS_UM_POR_ALUNO.some((x) => normRegra(projetos[sr.gcId] || "").includes(x))) ? Math.ceil(sr.turmas.reduce((a, t) => a + (t.num_alunos || 0), 0) / 7) : calcularComplementar(projetos[sr.gcId] || "", sr, escola.numSalas, escola.nome);
 
   async function salvarProjeto(gcId, valor) {
     await supabase.from("grade_classes").update({ projeto: valor }).eq("id", gcId);
