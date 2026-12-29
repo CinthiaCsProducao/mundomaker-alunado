@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "./supabaseClient";
 
 const VERDE = "#39DF18";
@@ -84,7 +85,10 @@ export default function SolicitacaoCompra() {
           <div style={{ fontSize: 14, color: "#555" }}>Seu protocolo é</div>
           <div style={{ fontSize: 28, fontWeight: 800, margin: "6px 0 14px" }}>{protocolo}</div>
           <div style={{ fontSize: 13, color: "#777", marginBottom: 18 }}>Guarde este número para acompanhar o pedido com o time de Compras.</div>
-          <button style={S.btn} onClick={() => { setF(VAZIO); setProtocolo(""); }}>NOVA SOLICITAÇÃO</button>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+            <Link to={`/compras-vila-madalena/acompanhar?p=${encodeURIComponent(protocolo)}`} style={{ ...S.btn, textDecoration: "none", display: "inline-block", background: VERDE, color: "#000" }}>ACOMPANHAR ESTA SOLICITAÇÃO</Link>
+            <button style={S.btn} onClick={() => { setF(VAZIO); setProtocolo(""); }}>NOVA SOLICITAÇÃO</button>
+          </div>
         </div></div>
       </div>
     );
@@ -119,7 +123,7 @@ export default function SolicitacaoCompra() {
           {/* isca anti-robô: pessoas não veem este campo */}
           <input tabIndex={-1} autoComplete="off" value={f.site} onChange={set("site")} style={{ position: "absolute", left: -9999, opacity: 0, height: 0 }} aria-hidden="true" />
           {erro && <div style={S.err}>{erro}</div>}
-          <div style={{ marginTop: 18 }}><button type="submit" style={{ ...S.btn, opacity: enviando ? 0.6 : 1 }} disabled={enviando}>{enviando ? "ENVIANDO…" : "ENVIAR SOLICITAÇÃO"}</button></div>
+          <div style={{ marginTop: 18, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}><button type="submit" style={{ ...S.btn, opacity: enviando ? 0.6 : 1 }} disabled={enviando}>{enviando ? "ENVIANDO…" : "ENVIAR SOLICITAÇÃO"}</button><Link to="/compras-vila-madalena/acompanhar" style={{ fontSize: 13, color: "#333" }}>Já enviei, quero acompanhar</Link></div>
         </div>
       </form>
     </div>

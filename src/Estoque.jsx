@@ -55,6 +55,8 @@ export default function Estoque({ cards, fases, onAbrirCard }) {
   const [mov, setMov] = useState(null);      // { item, tipo }
   const [edit, setEdit] = useState(null);    // item ou {} para novo
   const [buscaMov, setBuscaMov] = useState("");
+  const [rev, setRev] = useState(0);
+  const [ficha, setFicha] = useState(null);   // id do item aberto na ficha
 
   const carregar = useCallback(async () => {
     setCarregando(true); setErro("");
@@ -132,7 +134,7 @@ export default function Estoque({ cards, fases, onAbrirCard }) {
                 const n = nivel(i); const c = cardAberto(i);
                 const pct = i.minimo > 0 ? Math.min(100, (Number(i.saldo) / (Number(i.minimo) * 2)) * 100) : 100;
                 return (
-                  <div key={i.id} style={{ background: "#fff", borderRadius: 8, padding: 12, borderTop: `4px solid ${COR[n]}`, minWidth: 0 }}>
+                  <div key={i.id} onClick={() => setFicha(i.id)} title="Abrir a ficha do item" style={{ background: "#fff", borderRadius: 8, padding: 12, borderTop: `4px solid ${COR[n]}`, minWidth: 0, cursor: "pointer" }}>
                     <div style={{ display: "flex", gap: 10 }}>
                       {i.foto_path ? <img src={urlFoto(i.foto_path)} alt="" style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, flex: "none" }} /> :
                         <div style={{ width: 56, height: 56, borderRadius: 6, background: "#eee", flex: "none", display: "flex", alignItems: "center", justifyContent: "center", color: "#bbb", fontSize: 22 }}>▣</div>}
@@ -148,7 +150,7 @@ export default function Estoque({ cards, fases, onAbrirCard }) {
                     </div>
                     <div style={{ height: 6, background: "#eee", borderRadius: 4 }}><div style={{ width: `${pct}%`, height: 6, background: COR[n], borderRadius: 4 }} /></div>
                     {c && <div onClick={() => onAbrirCard && onAbrirCard(c.id)} style={{ marginTop: 8, fontSize: 11, background: "#fff4e0", color: "#8a5a00", borderRadius: 4, padding: "4px 8px", cursor: "pointer" }}>Compra em andamento: {c.protocolo} · {faseNome(c.status)}</div>}
-                    <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+                    <div onClick={(e) => e.stopPropagation()} style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
                       <button onClick={() => setMov({ item: i, tipo: "retirada" })} style={{ ...btn, background: "#111", color: "#39DF18" }}>Retirar</button>
                       <button onClick={() => setMov({ item: i, tipo: "entrada" })} style={{ ...btn, background: "#e8f5e9", color: "#1b5e20" }}>＋ Entrada</button>
                       <button onClick={() => setMov({ item: i, tipo: "ajuste" })} style={{ ...btn, background: "#fff", border: "1px solid #ccc" }}>Contagem</button>
@@ -193,15 +195,134 @@ export default function Estoque({ cards, fases, onAbrirCard }) {
         <Acesso pessoas={pessoas} codigo={codigo} onMudou={carregar} />
       )}
 
-      {mov && <Movimentar item={mov.item} tipo={mov.tipo} onFechar={() => setMov(null)} onOk={() => { setMov(null); carregar(); }} />}
+      {ficha && itens.find((i) => i.id === ficha) && (
+        <FichaItem rev={rev} item={itens.find((i) => i.id === ficha)} cards={cards} fases={fases} onFechar={() => setFicha(null)}
+          onAbrirCard={(id) => { setFicha(null); onAbrirCard && onAbrirCard(id); }}
+          onMov={(tipo) => setMov({ item: itens.find((i) => i.id === ficha), tipo })} onEditar={() => setEdit(itens.find((i) => i.id === ficha))} />
+      )}
+      {mov && <Movimentar cards={cards} item={mov.item} tipo={mov.tipo} onFechar={() => setMov(null)} onOk={() => { setMov(null); carregar(); setRev((x) => x + 1); }} />}
       {edit && <EditarItem item={edit} categorias={categorias} onFechar={() => setEdit(null)} onOk={() => { setEdit(null); carregar(); }} />}
     </div>
   );
 }
 
-function Movimentar({ item, tipo, onFechar, onOk }) {
+const brl = (n) => (n === null || n === undefined || n === "" || Number.isNaN(Number(n)) ? "—" : Number(n).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
+
+function FichaItem({ item, cards, fases, rev, onFechar, onAbrirCard, onMov, onEditar }) {
+  const [movs, setMovs] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [aba, setAba] = useState("compras");
+  useEffect(() => {
+    let vivo = true;
+    setCarregando(true);
+    supabase.from("estoque_movimentos").select("*").eq("item_id", item.id).order("em", { ascending: false }).limit(1000)
+      .then(({ data }) => { if (vivo) { setMovs(data || []); setCarregando(false); } });
+    return () => { vivo = false; };
+  }, [item.id, item.saldo, rev]);
+  const entradas = movs.filter((m) => m.tipo === "entrada");
+  const retiradas = movs.filter((m) => m.tipo === "retirada");
+  const ajustes = movs.filter((m) => m.tipo === "ajuste");
+  const totalEnt = entradas.reduce((t, m) => t + Number(m.quantidade), 0);
+  const totalGasto = entradas.reduce((t, m) => t + (m.valor_unit ? Number(m.valor_unit) * Number(m.quantidade) : 0), 0);
+  const qtdComValor = entradas.filter((m) => m.valor_unit).reduce((t, m) => t + Number(m.quantidade), 0);
+  const precoMedio = qtdComValor > 0 ? totalGasto / qtdComValor : null;
+  const totalRet = retiradas.reduce((t, m) => t + Math.abs(Number(m.quantidade)), 0);
+  const ret90 = retiradas.filter((m) => Date.now() - new Date(m.em).getTime() < 90 * 86400000).reduce((t, m) => t + Math.abs(Number(m.quantidade)), 0);
+  const faseNome = (id) => ((fases || []).find((f) => f.id === id) || {}).label || id;
+  const cardsItem = (cards || []).filter((c) => c.estoque_item_id === item.id).sort((a, b) => new Date(b.criado_em) - new Date(a.criado_em));
+  const th = { textAlign: "left", padding: 5, fontSize: 10, textTransform: "uppercase", color: "#888" };
+  const td = { padding: 5, fontSize: 12, verticalAlign: "top" };
+  const data = (d) => new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  const tile = (r, v) => (<div style={{ background: "#f4f5f7", borderRadius: 6, padding: "8px 12px", minWidth: 120 }}><div style={{ fontSize: 17, fontWeight: 800 }}>{v}</div><div style={{ fontSize: 10, color: "#777" }}>{r}</div></div>);
+  const n = nivel(item);
+  return (
+    <Modal titulo={`Ficha do item — ${item.nome}`} onFechar={onFechar} largura={900}>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
+        {item.foto_path && <img src={urlFoto(item.foto_path)} alt="" style={{ width: 90, height: 90, objectFit: "cover", borderRadius: 8 }} />}
+        <div style={{ flex: 1, minWidth: 220 }}>
+          <div style={{ fontSize: 12, color: "#777" }}>{item.categoria || "Sem categoria"}{item.local_armazenamento ? ` · ${item.local_armazenamento}` : ""}</div>
+          <div style={{ fontSize: 28, fontWeight: 800, color: COR[n] }}>{fmt(item.saldo)} <span style={{ fontSize: 14, color: "#666", fontWeight: 600 }}>{item.unidade} em estoque · mínimo {fmt(item.minimo)}</span></div>
+          <div style={{ fontSize: 12, color: "#666" }}>Fornecedor habitual: {item.fornecedor || "—"} · Preço habitual: {brl(item.preco_habitual)}</div>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <button onClick={() => onMov("retirada")} style={{ ...btn, background: "#111", color: "#39DF18" }}>Retirar</button>
+          <button onClick={() => onMov("entrada")} style={{ ...btn, background: "#e8f5e9", color: "#1b5e20" }}>＋ Entrada</button>
+          <button onClick={() => onMov("ajuste")} style={{ ...btn, background: "#fff", border: "1px solid #ccc" }}>Contagem</button>
+          <button onClick={onEditar} style={{ ...btn, background: "#fff", border: "1px solid #ccc" }}>Editar</button>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0" }}>
+        {tile("comprado (entradas)", `${fmt(totalEnt)} ${item.unidade}`)}
+        {tile("total gasto (entradas com valor)", brl(totalGasto))}
+        {tile("preço médio unitário", brl(precoMedio))}
+        {tile("retirado no total", `${fmt(totalRet)} ${item.unidade}`)}
+        {tile("consumo médio por mês (90 dias)", `${fmt(ret90 / 3)} ${item.unidade}`)}
+      </div>
+      <div style={{ display: "flex", gap: 4, borderBottom: "2px solid #ddd", marginBottom: 10 }}>
+        {[["compras", `Compras e entradas (${entradas.length})`], ["retiradas", `Retiradas (${retiradas.length})`], ["ajustes", `Contagens (${ajustes.length})`]].map(([id, r]) => (
+          <button key={id} onClick={() => setAba(id)} style={{ background: aba === id ? "#111" : "transparent", color: aba === id ? "#39DF18" : "#555", border: "none", borderRadius: "6px 6px 0 0", padding: "7px 14px", fontWeight: 800, fontSize: 12, fontFamily: font, cursor: "pointer" }}>{r}</button>
+        ))}
+      </div>
+      {carregando ? <div style={{ color: "#888", padding: 20 }}>Carregando…</div> : aba === "compras" ? (
+        <>
+          <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", color: "#555", marginBottom: 4 }}>Cards de compra deste item</div>
+          {cardsItem.length ? (
+            <div style={{ overflowX: "auto", marginBottom: 14 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead><tr><th style={th}>Card</th><th style={th}>Aberto em</th><th style={th}>Fase</th><th style={th}>Qtd aprovada</th><th style={th}>Valor unit.</th><th style={th}>Valor aprovado</th></tr></thead>
+                <tbody>{cardsItem.map((c) => (
+                  <tr key={c.id} style={{ borderTop: "1px solid #eee" }}>
+                    <td style={{ ...td, fontWeight: 800, cursor: "pointer", color: "#1e88e5" }} onClick={() => onAbrirCard(c.id)}>{c.protocolo || c.mtr_id}</td>
+                    <td style={td}>{data(c.criado_em)}</td><td style={td}>{faseNome(c.status)}</td>
+                    <td style={td}>{c.qtd_aprovada ? `${fmt(c.qtd_aprovada)} ${item.unidade}` : "—"}</td>
+                    <td style={td}>{brl(c.valor_unit_aprovado)}</td><td style={td}>{brl(c.valor_aprovado)}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
+          ) : <div style={{ color: "#888", fontSize: 12, marginBottom: 14 }}>Nenhum card de compra automático ainda.</div>}
+          <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", color: "#555", marginBottom: 4 }}>Entradas (recebimentos no estoque)</div>
+          {entradas.length ? (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead><tr><th style={th}>Data</th><th style={th}>Qtd</th><th style={th}>Valor unit.</th><th style={th}>Total</th><th style={th}>Nota fiscal</th><th style={th}>Fornecedor</th><th style={th}>Registrado por</th><th style={th}>Obs.</th></tr></thead>
+                <tbody>{entradas.map((m) => (
+                  <tr key={m.id} style={{ borderTop: "1px solid #eee" }}>
+                    <td style={td}>{data(m.em)}</td><td style={{ ...td, fontWeight: 800, color: "#2e7d32" }}>+{fmt(m.quantidade)}</td>
+                    <td style={td}>{brl(m.valor_unit)}</td><td style={td}>{m.valor_unit ? brl(Number(m.valor_unit) * Number(m.quantidade)) : "—"}</td>
+                    <td style={td}>{m.nota_fiscal || "—"}</td><td style={td}>{m.fornecedor || "—"}</td><td style={td}>{m.pessoa || "—"}</td>
+                    <td style={{ ...td, color: "#666", overflowWrap: "anywhere" }}>{m.obs || ""}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
+          ) : <div style={{ color: "#888", fontSize: 12 }}>Nenhuma entrada registrada.</div>}
+        </>
+      ) : (
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr><th style={th}>Data</th><th style={th}>{aba === "retiradas" ? "Qtd retirada" : "Variação"}</th><th style={th}>Saldo após</th><th style={th}>Pessoa</th><th style={th}>Obs.</th></tr></thead>
+            <tbody>{(aba === "retiradas" ? retiradas : ajustes).map((m) => (
+              <tr key={m.id} style={{ borderTop: "1px solid #eee" }}>
+                <td style={td}>{data(m.em)}{m.origem === "publico" ? " · página" : ""}</td>
+                <td style={{ ...td, fontWeight: 800, color: Number(m.quantidade) < 0 ? "#c62828" : "#2e7d32" }}>{Number(m.quantidade) > 0 ? "+" : ""}{fmt(m.quantidade)}</td>
+                <td style={td}>{fmt(m.saldo_apos)}</td><td style={td}>{m.pessoa || "—"}</td>
+                <td style={{ ...td, color: "#666", overflowWrap: "anywhere" }}>{m.obs || ""}</td>
+              </tr>))}</tbody>
+          </table>
+          {!(aba === "retiradas" ? retiradas : ajustes).length && <div style={{ color: "#888", fontSize: 12, padding: 10 }}>Nada registrado.</div>}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function Movimentar({ item, tipo, cards, onFechar, onOk }) {
   const [v, setV] = useState("");
   const [obs, setObs] = useState("");
+  const [nf, setNf] = useState("");
+  const [vu, setVu] = useState(item.preco_habitual ?? "");
+  const [forn, setForn] = useState(item.fornecedor || "");
+  const [cardId, setCardId] = useState(item.card_aberto_id || "");
+  const cardsItem = (cards || []).filter((c) => c.estoque_item_id === item.id);
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
   const tit = { retirada: "Retirar do estoque", entrada: "Entrada no estoque (recebimento)", ajuste: "Contagem física (define o saldo)" }[tipo];
@@ -209,8 +330,11 @@ function Movimentar({ item, tipo, onFechar, onOk }) {
     setErro("");
     const n = num(v);
     if (!Number.isFinite(n) || n < 0 || (tipo !== "ajuste" && n <= 0)) { setErro("Informe uma quantidade válida."); return; }
+    const valU = vu === "" ? null : num(vu);
+    if (tipo === "entrada" && valU !== null && !Number.isFinite(valU)) { setErro("Valor unitário inválido."); return; }
     setOcupado(true);
-    const { data, error } = await supabase.rpc("estoque_movimentar", { p_item: item.id, p_tipo: tipo, p_valor: n, p_obs: obs.trim() || null });
+    const extra = tipo === "entrada" ? { p_nf: nf.trim() || null, p_valor_unit: valU, p_fornecedor: forn.trim() || null, p_card: cardId || null } : {};
+    const { data, error } = await supabase.rpc("estoque_movimentar", { p_item: item.id, p_tipo: tipo, p_valor: n, p_obs: obs.trim() || null, ...extra });
     setOcupado(false);
     if (error) { setErro(error.message); return; }
     if (data && data.card_criado) alert(`Estoque no mínimo! Foi aberto o card ${data.protocolo} em Compras Vila Madalena.`);
@@ -221,8 +345,23 @@ function Movimentar({ item, tipo, onFechar, onOk }) {
       <div style={{ fontSize: 13, color: "#555" }}>Saldo atual: <b>{fmt(item.saldo)} {item.unidade}</b></div>
       <label style={lab}>{tipo === "ajuste" ? `Quantidade contada (${item.unidade})` : `Quantidade (${item.unidade})`}</label>
       <input style={inp} value={v} onChange={(e) => setV(e.target.value)} inputMode="decimal" autoFocus />
+      {tipo === "entrada" && (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div><label style={lab}>Nota fiscal (nº)</label><input style={inp} value={nf} onChange={(e) => setNf(e.target.value)} maxLength={60} /></div>
+            <div><label style={lab}>Valor unitário (R$)</label><input style={inp} value={vu} onChange={(e) => setVu(e.target.value)} inputMode="decimal" /></div>
+          </div>
+          <label style={lab}>Fornecedor</label>
+          <input style={inp} value={forn} onChange={(e) => setForn(e.target.value)} maxLength={120} />
+          <label style={lab}>Compra (card) relacionada</label>
+          <select style={inp} value={cardId} onChange={(e) => setCardId(e.target.value)}>
+            <option value="">Nenhuma</option>
+            {cardsItem.map((c) => <option key={c.id} value={c.id}>{c.protocolo} · {new Date(c.criado_em).toLocaleDateString("pt-BR")}</option>)}
+          </select>
+        </>
+      )}
       <label style={lab}>Observação (opcional)</label>
-      <input style={inp} value={obs} onChange={(e) => setObs(e.target.value)} maxLength={300} placeholder={tipo === "retirada" ? "Para que foi usado" : tipo === "entrada" ? "Nota fiscal / pedido" : "Motivo da diferença"} />
+      <input style={inp} value={obs} onChange={(e) => setObs(e.target.value)} maxLength={300} placeholder={tipo === "retirada" ? "Para que foi usado" : tipo === "entrada" ? "Ex.: chegou em 2 caixas" : "Motivo da diferença"} />
       {erro && <div style={{ color: "#c00", marginTop: 10, fontSize: 13 }}>{erro}</div>}
       <div style={{ marginTop: 14, display: "flex", gap: 8 }}>
         <button onClick={salvar} disabled={ocupado} style={{ ...btn, background: "#111", color: "#39DF18", padding: "10px 18px" }}>{ocupado ? "Salvando…" : "Confirmar"}</button>

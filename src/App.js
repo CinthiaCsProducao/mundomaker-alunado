@@ -6,6 +6,7 @@ import RomaneioPublico from "./RomaneioPublico";
 import TransicaoComercial from "./TransicaoComercial";
 import SolicitacaoCompra from "./SolicitacaoCompra";
 import RetiradaEstoque from "./RetiradaEstoque";
+import AcompanharSolicitacao from "./AcompanharSolicitacao";
 
 function App() {
   return (
@@ -17,6 +18,7 @@ function App() {
         <Route path="/privacidade" element={<Privacidade />} />
         <Route path="/comercial" element={<TransicaoComercial />} />
         <Route path="/compras-vila-madalena" element={<SolicitacaoCompra />} />
+        <Route path="/compras-vila-madalena/acompanhar" element={<AcompanharSolicitacao />} />
         <Route path="/retirada-estoque" element={<RetiradaEstoque />} />
         <Route path="/dashboard" element={<Dashboard />} />
       </Routes>
