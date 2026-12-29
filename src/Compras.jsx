@@ -879,7 +879,7 @@ function DashboardCompras({ cards: todosCards, fases: todasFases, movimentos, on
   const tile = (valor, rot, cor, fundo) => (
     <div style={{ background: fundo || "#fff", borderRadius: 8, padding: "16px 20px", boxShadow: "0 1px 3px rgba(0,0,0,.1)" }}>
       <div style={{ fontSize: 30, fontWeight: 800, color: cor || "#111", lineHeight: 1 }}>{valor}</div>
-      <div style={{ fontSize: 11, color: fundo ? "#333" : "#888", textTransform: "uppercase", marginTop: 4 }}>{rot}</div>
+      <div style={{ fontSize: 11, color: fundo === "#111" ? "#39DF18" : fundo ? "#333" : "#888", textTransform: "uppercase", marginTop: 4 }}>{rot}</div>
     </div>
   );
   const caixa = { background: "#fff", borderRadius: 8, padding: 18, boxShadow: "0 1px 3px rgba(0,0,0,.1)" };
