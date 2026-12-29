@@ -50,6 +50,13 @@ export default function SolicitacaoCompra() {
   const [erro, setErro] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [protocolo, setProtocolo] = useState("");
+  const [copiado, setCopiado] = useState(false);
+  const linkAcomp = `${window.location.origin}/compras-vila-madalena/acompanhar?p=${encodeURIComponent(protocolo)}`;
+  function copiarLink() {
+    const fim = () => { setCopiado(true); setTimeout(() => setCopiado(false), 2500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(linkAcomp).then(fim, () => window.prompt("Copie o link:", linkAcomp));
+    else window.prompt("Copie o link:", linkAcomp);
+  }
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.value }));
 
   async function enviar(ev) {
@@ -84,7 +91,12 @@ export default function SolicitacaoCompra() {
           <div style={{ fontSize: 20, fontWeight: 800, margin: "6px 0" }}>Solicitação enviada!</div>
           <div style={{ fontSize: 14, color: "#555" }}>Seu protocolo é</div>
           <div style={{ fontSize: 28, fontWeight: 800, margin: "6px 0 14px" }}>{protocolo}</div>
-          <div style={{ fontSize: 13, color: "#777", marginBottom: 18 }}>Guarde este número para acompanhar o pedido com o time de Compras.</div>
+          <div style={{ fontSize: 13, color: "#777", marginBottom: 14 }}>Guarde este número: com ele você pode consultar o andamento do seu pedido quando quiser.</div>
+          <div style={{ background: "#f4f5f7", borderRadius: 8, padding: 12, margin: "0 auto 18px", maxWidth: 560 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#444", marginBottom: 6 }}>Acompanhe seu pedido a qualquer momento por este link. Para consultar, informe o protocolo e o e-mail que você usou na solicitação:</div>
+            <input readOnly value={linkAcomp} onFocus={(e) => e.target.select()} style={{ ...S.input, fontSize: 13, textAlign: "center" }} />
+            <button type="button" onClick={copiarLink} style={{ ...S.btn, marginTop: 8, padding: "9px 16px", fontSize: 12 }}>{copiado ? "LINK COPIADO ✓" : "COPIAR LINK"}</button>
+          </div>
           <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
             <Link to={`/compras-vila-madalena/acompanhar?p=${encodeURIComponent(protocolo)}`} style={{ ...S.btn, textDecoration: "none", display: "inline-block", background: VERDE, color: "#000" }}>ACOMPANHAR ESTA SOLICITAÇÃO</Link>
             <button style={S.btn} onClick={() => { setF(VAZIO); setProtocolo(""); }}>NOVA SOLICITAÇÃO</button>
