@@ -218,7 +218,7 @@ function CardResumo({ c, fases, onAbrir, onArrastar }) {
 
 function Campo({ rotulo, children, largura }) {
   return (
-    <label style={{ display: "block", flex: largura || "1 1 200px", minWidth: 0 }}>
+    <label style={{ display: "block", flex: largura, minWidth: 0 }}>
       <div style={{ fontSize: 10, fontWeight: 700, color: "#888", textTransform: "uppercase", marginBottom: 3 }}>{rotulo}</div>
       {children}
     </label>
