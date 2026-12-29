@@ -2371,7 +2371,7 @@ export default function Dashboard() {
     );
   }
 
-  if (perm.comprasExclusivo && perm.compras && !isAdmin) {
+  if (perm.comprasExclusivo && perm.comprasVM && !isAdmin) {
     return (
       <div style={{ minHeight: "100vh", background: "#f4f4f4", fontFamily: font }}>
         <div style={{ background: "#231F20", color: "#fff", padding: "12px clamp(16px,4vw,40px)", display: "flex", alignItems: "center", gap: 14 }}>
@@ -2380,7 +2380,7 @@ export default function Dashboard() {
           <div style={{ marginLeft: "auto", fontSize: 12, opacity: 0.8 }}>{equipeLogada?.equipe}</div>
           <button onClick={handleLogout} style={{ background: "transparent", color: "#fff", border: "1px solid #666", borderRadius: 4, padding: "6px 14px", fontSize: 12, fontWeight: 800, fontFamily: font, cursor: "pointer" }}>SAIR</button>
         </div>
-        <Compras semVoltar usuario={equipeLogada?.email || ""} nome={equipeLogada?.equipe}
+        <Compras quadro="vila_madalena" semVoltar usuario={equipeLogada?.email || ""} nome={equipeLogada?.equipe}
           podeAprovar={!!perm.comprasAprovar} isAdmin={false} />
       </div>
     );
@@ -2402,8 +2402,9 @@ export default function Dashboard() {
       { id: "etiquetas", label: "Etiquetas", show: !!(perm.etiquetas || isAdmin) },
       { id: "histetiquetas", label: "Hist. Etiquetas", show: !!(perm.etiquetasHistorico || isAdmin) },
     ] },
-    { grupo: "Compras Vila Madalena", itens: [
-      { id: "compras", label: "Compras Vila Madalena", show: !!(perm.compras || isAdmin) },
+    { grupo: "Compras", itens: [
+      { id: "compras", label: "Compras Produção", show: !!(perm.compras || isAdmin) },
+      { id: "comprasvm", label: "Compras Vila Madalena", show: !!(perm.comprasVM || isAdmin) },
     ] },
     { grupo: "Cadastros", itens: [
       { id: "baseescolas", label: "Base Escolas", show: !!perm.baseEscolas || !!perm.baseEscolasRelatos },
@@ -2563,6 +2564,11 @@ export default function Dashboard() {
             </Suspense>
           </div>
         </div>
+      )}
+
+      {view === "comprasvm" && (perm.comprasVM || isAdmin) && (
+        <Compras key="vm" quadro="vila_madalena" onVoltar={() => setView("dashboard")} usuario={equipeLogada?.email || ""} nome={equipeLogada?.equipe}
+          podeAprovar={!!(perm.comprasAprovar || isAdmin)} isAdmin={!!isAdmin} />
       )}
 
       {view === "compras" && (perm.compras || isAdmin) && (

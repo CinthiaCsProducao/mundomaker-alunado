@@ -12,8 +12,9 @@ const PERMISSOES_LABELS = [
   { key: "projecao",     label: "Projeção de Material" },
   { key: "baseEscolas",  label: "Base de Escolas" },
   { key: "baseEscolasRelatos", label: "Base de Escolas: acesso limitado (edita só Reuniões e Histórico)" },
-  { key: "compras", label: "Compras (quadro de cotações e compras)" },
-  { key: "comprasExclusivo", label: "Compras Vila Madalena: usuário SÓ com acesso ao Compras (sem os outros menus)" },
+  { key: "compras", label: "Compras Produção (quadro do PPI)" },
+  { key: "comprasVM", label: "Compras Vila Madalena (quadro das solicitações do formulário)" },
+  { key: "comprasExclusivo", label: "Compras Vila Madalena: usuário SÓ com acesso ao Compras Vila Madalena (sem os outros menus)" },
   { key: "comprasAprovar", label: "Compras: aprovar e liberar a compra (gestor)" },
   { key: "etiquetas", label: "Etiquetas (imprimir etiquetas na Zebra)" },
   { key: "etiquetasHistorico", label: "Histórico de Etiquetas (ver quem imprimiu e quantidades)" },
@@ -40,7 +41,7 @@ function msgErroEmail(error) {
     : error.message;
 }
 
-const PERM_VAZIO = { historico:false, escolas:false, inspiramaker:false, projecao:false, baseEscolas:false, baseEscolasRelatos:false, conferencia:false, etiquetas:false, etiquetasHistorico:false, compras:false, comprasExclusivo:false, comprasAprovar:false, familias:false, cursoMaker:false, cmProfessor:false, mapeamentos:false, admin:false, popsAreas:[], chamadaEscolas:[] };
+const PERM_VAZIO = { historico:false, escolas:false, inspiramaker:false, projecao:false, baseEscolas:false, baseEscolasRelatos:false, conferencia:false, etiquetas:false, etiquetasHistorico:false, compras:false, comprasVM:false, comprasExclusivo:false, comprasAprovar:false, familias:false, cursoMaker:false, cmProfessor:false, mapeamentos:false, admin:false, popsAreas:[], chamadaEscolas:[] };
 
 // Áreas dos POPs. Valor "*" = todas. Usuário antigo (sem o campo) = todas.
 const AREAS_POPS = ["CS", "Pedagógico", "Financeiro", "Produção", "Diretoria", "Comercial", "Núcleo Técnico"];
@@ -66,7 +67,7 @@ function ModalUsuario({ usuario, onSave, onClose }) {
   }
 
   function set(k, v) { setForm(f => ({ ...f, [k]: v })); }
-  function setPerm(k, v) { setForm(f => ({ ...f, permissoes: { ...f.permissoes, [k]: v, ...(k === "comprasExclusivo" && v ? { compras: true } : {}) } })); }
+  function setPerm(k, v) { setForm(f => ({ ...f, permissoes: { ...f.permissoes, [k]: v, ...(k === "comprasExclusivo" && v ? { comprasVM: true } : {}) } })); }
 
   const popsAreas = form.permissoes.popsAreas === undefined ? ["*"] : form.permissoes.popsAreas;
   function togglePopsArea(area) {

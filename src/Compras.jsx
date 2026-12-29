@@ -68,7 +68,7 @@ function analisarCotacoes(cotacoes) {
   return { linhas, melhor };
 }
 
-export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprovar, isAdmin }) {
+export default function Compras({ quadro = "producao", onVoltar, semVoltar, usuario, nome, podeAprovar, isAdmin }) {
   const [cards, setCards] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
@@ -78,7 +78,8 @@ export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprova
   const [importando, setImportando] = useState(false);
   const [arrastando, setArrastando] = useState(null);
   const [aba, setAba] = useState("quadro");
-  const [fases, setFases] = useState(FASES_PADRAO);
+  const vm = quadro === "vila_madalena";
+  const [fases, setFases] = useState(vm ? [] : FASES_PADRAO);
   const [editandoFases, setEditandoFases] = useState(false);
   const [novo, setNovo] = useState(false);
   const [responsaveis, setResponsaveis] = useState([]);
@@ -89,14 +90,14 @@ export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprova
     setCarregando(true); setErro("");
     supabase.rpc("compras_responsaveis").then(({ data }) => setResponsaveis(data || []));
     const [r1, r2] = await Promise.all([
-      supabase.from("compras_cards").select("*").order("criado_em", { ascending: true }),
-      supabase.from("compras_fases").select("*").order("ordem", { ascending: true }),
+      supabase.from("compras_cards").select("*").eq("quadro", quadro).order("criado_em", { ascending: true }),
+      supabase.from("compras_fases").select("*").eq("quadro", quadro).order("ordem", { ascending: true }),
     ]);
     if (r1.error) setErro("Erro ao carregar: " + r1.error.message);
     setCards(r1.data || []);
     if (!r2.error && r2.data && r2.data.length) setFases(r2.data);
     setCarregando(false);
-  }, []);
+  }, [quadro]);
   const carregarMovs = useCallback(async () => {
     const { data } = await supabase.from("compras_movimentos").select("card_id, para, em").limit(50000);
     setMovimentos(data || []);
@@ -130,7 +131,7 @@ export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprova
     if (!nomeItem || !nomeItem.trim()) return;
     const irmaos = cards.filter((c) => c.protocolo === base.protocolo).length;
     const { data, error } = await supabase.from("compras_cards").insert({
-      ppi_nome: "Formulário", mtr_id: `FORM-${base.protocolo}-${irmaos + 1}`, nome: nomeItem.trim(), grupo: base.grupo,
+      quadro: "vila_madalena", ppi_nome: "Formulário", mtr_id: `FORM-${base.protocolo}-${irmaos + 1}`, nome: nomeItem.trim(), grupo: base.grupo,
       especificacao: base.especificacao, unidade: "Un", qtd_necessaria: 0, qtd_com_10: 0, data_necessaria: base.data_necessaria,
       link: base.link, cotacoes: [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()], status: (fases[0] || {}).id || "cotar",
       criado_por: usuario, origem: "formulario", protocolo: base.protocolo, solicitante_nome: base.solicitante_nome,
@@ -171,7 +172,7 @@ export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprova
       {!semVoltar && <button onClick={onVoltar} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, color: "#555", fontFamily: font, padding: 0 }}>← Voltar ao Dashboard</button>}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, margin: "8px 0 16px" }}>
         <div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: "#111" }}>Compras Vila Madalena</div>
+          <div style={{ fontSize: 24, fontWeight: 800, color: "#111" }}>{vm ? "Compras Vila Madalena" : "Compras Produção"}</div>
           <div style={{ fontSize: 12, color: "#777" }}>{cards.length} card(s) · arraste para mudar de coluna · clique para abrir</div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -189,14 +190,14 @@ export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprova
           </select>
           <button onClick={() => setNovo(true)} style={{ ...btn, background: "#39DF18", color: "#000" }}>＋ Novo card</button>
           {isAdmin && <button onClick={() => setEditandoFases(true)} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>⚙ Fases</button>}
-          <button onClick={copiarLink} title="Link do formulário público de solicitação" style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>🔗 Link do formulário</button>
-          <button onClick={() => setImportando(true)} style={{ ...btn, background: "#111", color: "#39DF18" }}>⬆ Importar PPI</button>
+          {vm && <button onClick={copiarLink} title="Link do formulário público de solicitação" style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>🔗 Link do formulário</button>}
+          {!vm && <button onClick={() => setImportando(true)} style={{ ...btn, background: "#111", color: "#39DF18" }}>⬆ Importar PPI</button>}
           <button onClick={carregar} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>↻</button>
         </div>
       </div>
 
       <div style={{ display: "flex", gap: 4, marginBottom: 14, borderBottom: "2px solid #ddd" }}>
-        {[["quadro", "Quadro"], ["solicitacoes", "Solicitações"], ["dashboard", "Dashboard"], ["arquivos", "Arquivos do PPI"]].map(([id, rot]) => (
+        {[["quadro", "Quadro"], ...(vm ? [["solicitacoes", "Solicitações"]] : []), ["dashboard", "Dashboard"], ...(vm ? [] : [["arquivos", "Arquivos do PPI"]])].map(([id, rot]) => (
           <button key={id} onClick={() => setAba(id)}
             style={{ background: aba === id ? "#111" : "transparent", color: aba === id ? "#39DF18" : "#555", border: "none", borderRadius: "6px 6px 0 0", padding: "8px 18px", fontWeight: 800, fontSize: 13, fontFamily: font, cursor: "pointer" }}>{rot}</button>
         ))}
@@ -232,9 +233,9 @@ export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprova
         <CardDetalhe card={cards.find((c) => c.id === aberto)} fases={fases} responsaveis={responsaveis} podeAprovar={podeAprovar} nome={nome || usuario}
           onFechar={() => setAberto(null)} onSalvar={salvarCampos} onMover={mover} />
       )}
-      {novo && <NovoCard fases={fases} grupos={grupos} usuario={usuario} nome={nome} onFechar={() => setNovo(false)}
+      {novo && <NovoCard quadro={quadro} fases={fases} grupos={grupos} usuario={usuario} nome={nome} onFechar={() => setNovo(false)}
         onCriado={(c) => { setCards((l) => [...l, c]); setNovo(false); setAba("quadro"); setAberto(c.id); }} />}
-      {editandoFases && <EditarFases fases={fases} cards={cards} onFechar={() => setEditandoFases(false)} onSalvo={() => { setEditandoFases(false); carregar(); }} />}
+      {editandoFases && <EditarFases quadro={quadro} fases={fases} cards={cards} onFechar={() => setEditandoFases(false)} onSalvo={() => { setEditandoFases(false); carregar(); }} />}
       {importando && (
         <ImportarPPI fases={fases} usuario={usuario} nome={nome} onFechar={() => setImportando(false)} onConcluir={() => { setImportando(false); carregar(); }} />
       )}
@@ -940,7 +941,7 @@ function Solicitacoes({ cards, fases, onAbrir, onAdicionar }) {
   );
 }
 
-function EditarFases({ fases, cards, onFechar, onSalvo }) {
+function EditarFases({ quadro, fases, cards, onFechar, onSalvo }) {
   const [lista, setLista] = useState(() => fases.map((f) => ({ ...f })));
   const [apagar, setApagar] = useState([]);
   const [ocupado, setOcupado] = useState(false);
@@ -974,7 +975,7 @@ function EditarFases({ fases, cards, onFechar, onSalvo }) {
     try {
       const linhas = lista.map((f, i) => ({
         id: f.id, label: f.label.trim(), cor: f.cor || "#9e9e9e", ordem: i + 1,
-        espera_aprovacao: !!f.espera_aprovacao, libera_aprovacao: !!f.libera_aprovacao, exige_aprovacao: !!f.exige_aprovacao, final: !!f.final, cancelada: !!f.cancelada,
+        espera_aprovacao: !!f.espera_aprovacao, libera_aprovacao: !!f.libera_aprovacao, exige_aprovacao: !!f.exige_aprovacao, final: !!f.final, cancelada: !!f.cancelada, quadro,
       }));
       const { error } = await supabase.from("compras_fases").upsert(linhas);
       if (error) throw new Error(error.message);
@@ -1028,7 +1029,7 @@ function EditarFases({ fases, cards, onFechar, onSalvo }) {
   );
 }
 
-function NovoCard({ fases, grupos, usuario, nome, onFechar, onCriado }) {
+function NovoCard({ quadro, fases, grupos, usuario, nome, onFechar, onCriado }) {
   const [f, setF] = useState({ nome: "", fantasia: "", grupo: "", codigo: "", especificacao: "", unidade: "Un", qtd: "", data: "", link: "", ultimo: "" });
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
@@ -1041,7 +1042,7 @@ function NovoCard({ fases, grupos, usuario, nome, onFechar, onCriado }) {
     setOcupado(true);
     try {
       const { data, error } = await supabase.from("compras_cards").insert({
-        ppi_nome: "Manual", mtr_id: f.codigo.trim() || `MANUAL-${Date.now().toString(36)}`,
+        quadro, origem: "manual", ppi_nome: "Manual", mtr_id: f.codigo.trim() || `MANUAL-${Date.now().toString(36)}`,
         nome: f.nome.trim(), nome_fantasia: f.fantasia.trim() || null, grupo: f.grupo.trim() || null, especificacao: f.especificacao.trim() || null,
         unidade: f.unidade.trim() || "Un", qtd_necessaria: nec, qtd_com_10: qtdCom10(nec, f.unidade),
         data_necessaria: f.data || null, link: f.link.trim() || null, ultimo_valor: f.ultimo === "" ? null : parseFloat(f.ultimo),
