@@ -20,7 +20,9 @@ const dias = (iso) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).
 const corParado = (d) => (d >= 14 ? "#c62828" : d >= 7 ? "#e08600" : "#777");
 const rotuloDias = (d) => (d === 0 ? "hoje" : d === 1 ? "1 dia" : `${d} dias`);
 const nomeFase = (id, fases) => ((fases || FASES_PADRAO).find((c) => c.id === id) || {}).label || id || "—";
-const fasesFim = (fases) => new Set((fases || []).filter((f) => f.final).map((f) => f.id));
+const ehCancelada = (f) => !!(f && (f.cancelada || /cancel/i.test(f.label || "")));
+const fasesFim = (fases) => new Set((fases || []).filter((f) => f.final || ehCancelada(f)).map((f) => f.id));
+const fmtDur = (d) => (d === null || d === undefined ? "—" : d < 1 ? `${Math.max(1, Math.round(d * 24))} h` : `${d.toFixed(1).replace(".", ",")} d`);
 const refCard = (c) => (String(c.mtr_id || "").startsWith("MANUAL") ? "manual" : `#MTR${c.mtr_id}`);
 const iniciais = (n) => String(n || "?").trim().split(/\s+/).slice(0, 2).map((x) => x[0]).join("").toUpperCase();
 const CORES_AVATAR = ["#1e88e5", "#7e57c2", "#e08600", "#2e7d32", "#c62828", "#00838f", "#6d4c41"];
@@ -78,6 +80,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
   const [novo, setNovo] = useState(false);
   const [responsaveis, setResponsaveis] = useState([]);
   const [respFiltro, setRespFiltro] = useState("");
+  const [movimentos, setMovimentos] = useState([]);
 
   const carregar = useCallback(async () => {
     setCarregando(true); setErro("");
@@ -91,7 +94,12 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
     if (!r2.error && r2.data && r2.data.length) setFases(r2.data);
     setCarregando(false);
   }, []);
-  useEffect(() => { carregar(); }, [carregar]);
+  const carregarMovs = useCallback(async () => {
+    const { data } = await supabase.from("compras_movimentos").select("card_id, para, em").limit(50000);
+    setMovimentos(data || []);
+  }, []);
+  useEffect(() => { carregar(); carregarMovs(); }, [carregar, carregarMovs]);
+  useEffect(() => { if (aba === "dashboard") carregarMovs(); }, [aba, carregarMovs]);
 
   const grupos = useMemo(() => [...new Set(cards.map((c) => c.grupo).filter(Boolean))].sort(), [cards]);
   const filtrados = useMemo(() => {
@@ -104,6 +112,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
     const { data, error } = await supabase.from("compras_cards").update(campos).eq("id", id).select().single();
     if (error) throw new Error(error.message);
     setCards((l) => l.map((c) => (c.id === id ? data : c)));
+    if (campos.status) carregarMovs();
     return data;
   }
 
@@ -119,10 +128,11 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
     if (alvo.exige_aprovacao && !card.aprovado_em) { alert("A compra precisa da aprovação do gestor antes de ir para esta coluna."); return; }
     try {
       let extra = {};
-      if (!alvo.exige_aprovacao && card.aprovado_em) {
+      if (!alvo.exige_aprovacao && !ehCancelada(alvo) && card.aprovado_em) {
         if (!podeAprovar) { alert("Esta compra já foi aprovada. Só o gestor pode voltá-la para antes da aprovação."); return; }
-        extra = { aprovado_por: null, aprovado_em: null };
+        extra = { aprovado_por: null, aprovado_em: null, valor_aprovado: null };
       }
+      if (ehCancelada(alvo) && !window.confirm(`Cancelar "${card.nome_fantasia || card.nome}"? Ele sai do dashboard e fica só como histórico.`)) return;
       await salvarCampos(card.id, { status, ...extra });
     } catch (e) { alert(e.message); }
   }
@@ -166,7 +176,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
 
       {erro && <div style={{ color: "#c00", marginBottom: 12 }}>{erro}</div>}
       {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "dashboard" ? (
-        <DashboardCompras cards={cards} fases={fases} onAbrir={setAberto} />
+        <DashboardCompras cards={cards} fases={fases} movimentos={movimentos} onAbrir={setAberto} />
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${fases.length}, minmax(230px, 1fr))`, gap: 12, overflowX: "auto", alignItems: "start" }}>
           {fases.map((col) => {
@@ -257,6 +267,7 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
     link: card.link || "",
     ultimo_valor: card.ultimo_valor ?? "",
     comparativo: card.comparativo || "",
+    valor_aprovado: card.valor_aprovado ?? "",
     status: card.status,
     cotacoes: (card.cotacoes && card.cotacoes.length ? card.cotacoes : [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()]),
   }));
@@ -274,11 +285,13 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
     supabase.from("compras_alteracoes").select("*").eq("card_id", card.id).order("em", { ascending: true })
       .then(({ data }) => { if (vivo) setAlts(data || []); });
     return () => { vivo = false; };
-  }, [card.id, card.qtd_necessaria]);
+  }, [card.id, card.qtd_necessaria, card.valor_aprovado]);
   const quem = (email) => (email ? ((responsaveis || []).find((r) => r.email === email) || {}).nome || email : "");
   const historico = [
     ...movs.map((m) => ({ id: "m" + m.id, em: m.em, txt: <>{m.de ? `${nomeFase(m.de, fases)} → ` : "criado em "}<b>{nomeFase(m.para, fases)}</b></>, por: m.por })),
-    ...alts.map((a) => ({ id: "a" + a.id, em: a.em, txt: <>Qtd necessária: <b>{numFmt(a.de)}</b> → <b>{numFmt(a.para)}</b></>, por: a.por })),
+    ...alts.map((a) => ({ id: "a" + a.id, em: a.em, txt: a.campo === "valor_aprovado"
+      ? <>Valor aprovado: <b>{a.de ? brl(a.de) : "—"}</b> → <b>{a.para ? brl(a.para) : "—"}</b></>
+      : <>Qtd necessária: <b>{numFmt(a.de)}</b> → <b>{numFmt(a.para)}</b></>, por: a.por })),
   ].sort((x, y) => new Date(x.em) - new Date(y.em));
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
   const setCot = (i, k, v) => setF((x) => ({ ...x, cotacoes: x.cotacoes.map((c, j) => (j === i ? { ...c, [k]: v } : c)) }));
@@ -297,6 +310,7 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
         nome_fantasia: f.nome_fantasia.trim() || null, especificacao: f.especificacao, qtd_necessaria: qNec, qtd_com_10: q10, unidade: f.unidade,
         data_necessaria: f.data_necessaria || null, link: f.link, ultimo_valor: f.ultimo_valor === "" ? null : parseFloat(f.ultimo_valor),
         comparativo: f.comparativo, cotacoes: f.cotacoes,
+        ...(podeAprovar ? { valor_aprovado: f.valor_aprovado === "" ? null : parseFloat(f.valor_aprovado) } : {}),
       });
       onFechar();
     } catch (e) { alert("Não salvou: " + e.message); }
@@ -304,13 +318,13 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
   }
   async function aprovar() {
     try {
-      await onSalvar(card.id, { cotacoes: f.cotacoes, comparativo: f.comparativo, status: faseAprova, aprovado_por: nome, aprovado_em: new Date().toISOString() });
+      await onSalvar(card.id, { cotacoes: f.cotacoes, comparativo: f.comparativo, valor_aprovado: f.valor_aprovado !== "" ? parseFloat(f.valor_aprovado) : (melhor ? Math.round(melhor.geral * 100) / 100 : null), status: faseAprova, aprovado_por: nome, aprovado_em: new Date().toISOString() });
       onFechar();
     } catch (e) { alert(e.message); }
   }
   async function tirarAprovacao() {
     if (!window.confirm("Retirar a aprovação e voltar o card para a fase de espera da aprovação?")) return;
-    try { await onSalvar(card.id, { status: faseEspera, aprovado_por: null, aprovado_em: null }); onFechar(); } catch (e) { alert(e.message); }
+    try { await onSalvar(card.id, { status: faseEspera, aprovado_por: null, aprovado_em: null, valor_aprovado: null }); onFechar(); } catch (e) { alert(e.message); }
   }
 
   return (
@@ -442,6 +456,17 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
               );
             })() : <div style={{ fontSize: 13, color: "#888" }}>Preencha valor unitário e quantidade em pelo menos uma cotação.</div>}
           </div>
+
+          <Campo rotulo={`Valor aprovado para compra (total com frete)${podeAprovar ? "" : " — definido pelo gestor"}`}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ width: 200 }}><MoedaInput value={f.valor_aprovado} onChange={(v) => podeAprovar && set("valor_aprovado", v)} style={{ ...inp, background: podeAprovar ? "#fff" : "#f3f3f3", fontWeight: 800 }} /></div>
+              {podeAprovar && melhor && (
+                <button onClick={() => set("valor_aprovado", Math.round(melhor.geral * 100) / 100)}
+                  style={{ background: "none", border: "1px solid #bbb", borderRadius: 4, padding: "5px 10px", fontSize: 12, cursor: "pointer", fontFamily: font }}>usar o melhor valor ({brl(melhor.geral)})</button>
+              )}
+              <span style={{ fontSize: 11, color: "#888" }}>Alimenta o "valor real de compra" do dashboard.</span>
+            </div>
+          </Campo>
 
           <Campo rotulo="Comparativo / melhor valor (justificativa)">
             <textarea value={f.comparativo} onChange={(e) => set("comparativo", e.target.value)} rows={3} style={{ ...inp, resize: "vertical" }} placeholder="Por que esta opção? Qualidade, prazo, risco…" />
@@ -636,8 +661,13 @@ function valorEstimado(c) {
   return { v: u > 0 ? u * (parseFloat(c.qtd_com_10) || 0) : 0, cotado: false };
 }
 
-function DashboardCompras({ cards, fases, onAbrir }) {
-  const fim = fasesFim(fases);
+function DashboardCompras({ cards: todosCards, fases: todasFases, movimentos, onAbrir }) {
+  // fase de cancelados não conta em nada do dashboard (o card fica lá só como histórico)
+  const fases = todasFases.filter((f) => !ehCancelada(f));
+  const idsOk = new Set(fases.map((f) => f.id));
+  const cards = todosCards.filter((c) => idsOk.has(c.status));
+  const nCancelados = todosCards.length - cards.length;
+  const fim = new Set(fases.filter((f) => f.final).map((f) => f.id));
   const espera = new Set(fases.filter((f) => f.espera_aprovacao).map((f) => f.id));
   const liberadas = new Set(fases.filter((f) => f.libera_aprovacao).map((f) => f.id));
   const inicio = new Set(fases.slice(0, 2).map((f) => f.id));
@@ -650,6 +680,24 @@ function DashboardCompras({ cards, fases, onAbrir }) {
   const semCotacao = cards.filter((c) => inicio.has(c.status) && !analisarCotacoes(c.cotacoes).melhor);
   const somaEst = (lista) => lista.reduce((t, c) => t + valorEstimado(c).v, 0);
   const cicloMedio = recebidos.length ? recebidos.reduce((t, c) => t + (new Date(c.atualizado_em) - new Date(c.criado_em)) / 86400000, 0) / recebidos.length : null;
+  const previsto = somaEst(cards);
+  const comAprov = cards.filter((c) => c.aprovado_em && parseFloat(c.valor_aprovado) > 0);
+  const real = comAprov.reduce((t, c) => t + parseFloat(c.valor_aprovado), 0);
+  const dif = real - somaEst(comAprov);
+  const primeiraEspera = {};
+  (movimentos || []).forEach((m) => {
+    if (!espera.has(m.para)) return;
+    const t = new Date(m.em).getTime();
+    if (!(m.card_id in primeiraEspera) || t < primeiraEspera[m.card_id]) primeiraEspera[m.card_id] = t;
+  });
+  const dAteAprov = []; const dAprov = [];
+  cards.forEach((c) => {
+    const t = primeiraEspera[c.id];
+    if (t === undefined) return;
+    dAteAprov.push(Math.max(0, (t - new Date(c.criado_em).getTime()) / 86400000));
+    if (c.aprovado_em) dAprov.push(Math.max(0, (new Date(c.aprovado_em).getTime() - t) / 86400000));
+  });
+  const media = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
   const maxQtd = Math.max(1, ...fases.map((col) => cards.filter((c) => c.status === col.id).length));
   const grupos = [...new Set(cards.map((c) => c.grupo || "—"))].sort();
   const maisAntigos = [...abertos].sort((a, b) => dias(b.fase_desde) - dias(a.fase_desde)).slice(0, 10);
@@ -674,6 +722,14 @@ function DashboardCompras({ cards, fases, onAbrir }) {
         {tile(semCotacao.length, "Sem cotação preenchida")}
         {tile(brl(somaEst(abertos)), "Valor estimado em andamento")}
         {tile(cicloMedio === null ? "—" : `${cicloMedio.toFixed(1).replace(".", ",")} d`, "Tempo médio até receber")}
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+        {tile(brl(previsto), `Valor previsto das compras (${cards.length} itens)`, "#111")}
+        {tile(brl(real), `Valor real de compra (${comAprov.length} aprovado${comAprov.length === 1 ? "" : "s"})`, "#1a8a00", "#e8f9e3")}
+        {tile(comAprov.length ? `${dif > 0 ? "+" : dif < 0 ? "−" : ""}${brl(Math.abs(dif))}` : "—", "Real × previsto (itens aprovados)", dif > 0 ? "#c62828" : "#1a8a00")}
+        {tile(fmtDur(media(dAteAprov)), `Tempo médio até ir para aprovação (${dAteAprov.length} item${dAteAprov.length === 1 ? "" : "s"})`)}
+        {tile(fmtDur(media(dAprov)), `Tempo médio de aprovação para compra (${dAprov.length} item${dAprov.length === 1 ? "" : "s"})`)}
       </div>
 
       <div style={caixa}>
@@ -756,7 +812,7 @@ function DashboardCompras({ cards, fases, onAbrir }) {
           ));
         })()}
       </div>
-      <div style={{ fontSize: 11, color: "#999" }}>Valor estimado = melhor cotação com frete; sem cotação, usa o valor da última compra × quantidade com 10%.</div>
+      <div style={{ fontSize: 11, color: "#999" }}>Valor previsto = melhor cotação com frete (sem cotação: última compra × quantidade com 10%). Valor real = valor aprovado para compra pelo gestor. Tempo até aprovação = da criação do card até chegar na fase que espera aprovação; tempo de aprovação = dali até o gestor aprovar.{nCancelados > 0 ? ` ${nCancelados} card(s) cancelado(s) não são contados.` : ""}</div>
     </div>
   );
 }
@@ -790,12 +846,12 @@ function EditarFases({ fases, cards, onFechar, onSalvo }) {
     setErro("");
     if (lista.length < 2) { setErro("Deixe pelo menos 2 fases."); return; }
     if (lista.some((f) => !f.label.trim())) { setErro("Toda fase precisa de nome."); return; }
-    if (!lista.some((f) => f.final)) { setErro("Marque uma fase como final (compra concluída)."); return; }
+    if (!lista.some((f) => f.final && !f.cancelada)) { setErro("Marque uma fase como final (compra concluída)."); return; }
     setOcupado(true);
     try {
       const linhas = lista.map((f, i) => ({
         id: f.id, label: f.label.trim(), cor: f.cor || "#9e9e9e", ordem: i + 1,
-        espera_aprovacao: !!f.espera_aprovacao, libera_aprovacao: !!f.libera_aprovacao, exige_aprovacao: !!f.exige_aprovacao, final: !!f.final,
+        espera_aprovacao: !!f.espera_aprovacao, libera_aprovacao: !!f.libera_aprovacao, exige_aprovacao: !!f.exige_aprovacao, final: !!f.final, cancelada: !!f.cancelada,
       }));
       const { error } = await supabase.from("compras_fases").upsert(linhas);
       if (error) throw new Error(error.message);
@@ -833,6 +889,7 @@ function EditarFases({ fases, cards, onFechar, onSalvo }) {
                 {flag(i, "libera_aprovacao", "Quando o gestor aprova, o card vem para esta fase")}
                 {flag(i, "exige_aprovacao", "Só entra aqui com a aprovação do gestor")}
                 {flag(i, "final", "Fase final (compra concluída)")}
+                {flag(i, "cancelada", "Cancelado: o card sai do dashboard e fica só como histórico")}
               </div>
             </div>
           ))}
