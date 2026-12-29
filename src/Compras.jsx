@@ -24,6 +24,15 @@ const nomeFase = (id, fases) => ((fases || FASES_PADRAO).find((c) => c.id === id
 const ehCancelada = (f) => !!(f && (f.cancelada || /cancel/i.test(f.label || "")));
 const fasesFim = (fases) => new Set((fases || []).filter((f) => f.final || ehCancelada(f)).map((f) => f.id));
 const fmtDur = (d) => (d === null || d === undefined ? "—" : d < 1 ? `${Math.max(1, Math.round(d * 24))} h` : `${d.toFixed(1).replace(".", ",")} d`);
+const MESES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const inicioMesAtual = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); };
+const mesAtualRotulo = () => `${MESES[new Date().getMonth()]}/${new Date().getFullYear()}`;
+// Vila Madalena: entra no dashboard do mês o que foi criado no mês, o que ainda está aberto e o que foi finalizado no mês
+const noMesAtual = (c, fases) => {
+  const ini = inicioMesAtual().getTime();
+  const fim = fasesFim(fases);
+  return new Date(c.criado_em).getTime() >= ini || !fim.has(c.status) || new Date(c.fase_desde || c.atualizado_em).getTime() >= ini;
+};
 const refCard = (c) => (c.protocolo ? c.protocolo : String(c.mtr_id || "").startsWith("MANUAL") ? "manual" : `#MTR${c.mtr_id}`);
 const iniciais = (n) => String(n || "?").trim().split(/\s+/).slice(0, 2).map((x) => x[0]).join("").toUpperCase();
 const CORES_AVATAR = ["#1e88e5", "#7e57c2", "#e08600", "#2e7d32", "#c62828", "#00838f", "#6d4c41"];
@@ -83,6 +92,8 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
   const [fases, setFases] = useState(vm ? [] : FASES_PADRAO);
   const [editandoFases, setEditandoFases] = useState(false);
   const [novo, setNovo] = useState(false);
+  const [encerrando, setEncerrando] = useState(false);
+  const [versaoHist, setVersaoHist] = useState(0);
   const [responsaveis, setResponsaveis] = useState([]);
   const [respFiltro, setRespFiltro] = useState("");
   const [movimentos, setMovimentos] = useState([]);
@@ -91,7 +102,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
     setCarregando(true); setErro("");
     supabase.rpc("compras_responsaveis").then(({ data }) => setResponsaveis(data || []));
     const [r1, r2] = await Promise.all([
-      supabase.from("compras_cards").select("*").eq("quadro", quadro).order("criado_em", { ascending: true }),
+      supabase.from("compras_cards").select("*").eq("quadro", quadro).is("ciclo_hist_id", null).order("criado_em", { ascending: true }),
       supabase.from("compras_fases").select("*").eq("quadro", quadro).order("ordem", { ascending: true }),
     ]);
     if (r1.error) setErro("Erro ao carregar: " + r1.error.message);
@@ -104,6 +115,11 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
     setMovimentos(data || []);
   }, []);
   useEffect(() => { carregar(); carregarMovs(); }, [carregar, carregarMovs]);
+  // Vila Madalena: fecha o dashboard dos meses que já terminaram (só cria o que ainda não existe)
+  useEffect(() => {
+    if (quadro !== "vila_madalena") return;
+    supabase.rpc("compras_fechar_meses_pendentes").then(({ data }) => { if (data > 0) setVersaoHist((v) => v + 1); });
+  }, [quadro]);
   useEffect(() => { if (aba === "dashboard") carregarMovs(); }, [aba, carregarMovs]);
 
   const grupos = useMemo(() => [...new Set(cards.map((c) => c.grupo).filter(Boolean))].sort(), [cards]);
@@ -166,7 +182,6 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
     } catch (e) { alert(e.message); }
   }
 
-  const btn = { border: "none", borderRadius: 4, padding: "7px 14px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer" };
 
   return (
     <div style={{ fontFamily: font, background: "#f4f5f7", minHeight: "100vh", padding: "20px clamp(12px,2vw,28px)" }}>
@@ -192,25 +207,30 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
           <button onClick={() => setNovo(true)} style={{ ...btn, background: "#39DF18", color: "#000" }}>＋ Novo card</button>
           {isAdmin && <button onClick={() => setEditandoFases(true)} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>⚙ Fases</button>}
           {vm && <button onClick={copiarLink} title="Link do formulário público de solicitação" style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>🔗 Link do formulário</button>}
+          {!vm && podeAprovar && <button onClick={() => setEncerrando(true)} title="Arquiva os cards finalizados e o dashboard deste ciclo e começa um quadro novo" style={{ ...btn, background: "#fff", border: "1px solid #c62828", color: "#c62828" }}>⏹ Encerrar ciclo</button>}
           {!vm && <button onClick={() => setImportando(true)} style={{ ...btn, background: "#111", color: "#39DF18" }}>⬆ Importar PPI</button>}
           <button onClick={carregar} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>↻</button>
         </div>
       </div>
 
       <div style={{ display: "flex", gap: 4, marginBottom: 14, borderBottom: "2px solid #ddd" }}>
-        {[["quadro", "Quadro"], ...(vm ? [["solicitacoes", "Solicitações"], ["estoque", "Estoque"]] : []), ["dashboard", "Dashboard"], ...(vm ? [] : [["arquivos", "Arquivos do PPI"]])].map(([id, rot]) => (
+        {[["quadro", "Quadro"], ...(vm ? [["solicitacoes", "Solicitações"], ["estoque", "Estoque"]] : []), ["dashboard", "Dashboard"], ["historico", vm ? "Histórico mensal" : "Histórico de ciclos"], ...(vm ? [] : [["arquivos", "Arquivos do PPI"]])].map(([id, rot]) => (
           <button key={id} onClick={() => setAba(id)}
             style={{ background: aba === id ? "#111" : "transparent", color: aba === id ? "#39DF18" : "#555", border: "none", borderRadius: "6px 6px 0 0", padding: "8px 18px", fontWeight: 800, fontSize: 13, fontFamily: font, cursor: "pointer" }}>{rot}</button>
         ))}
       </div>
 
       {erro && <div style={{ color: "#c00", marginBottom: 12 }}>{erro}</div>}
-      {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "estoque" && vm ? (
+      {aba === "arquivos" ? <ArquivosPPI /> : aba === "historico" ? <HistoricoCompras quadro={quadro} versao={versaoHist} /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "estoque" && vm ? (
         <Estoque cards={cards} fases={fases} onAbrirCard={(id) => { setAberto(id); }} />
       ) : aba === "solicitacoes" ? (
         <Solicitacoes cards={cards} fases={fases} onAbrir={setAberto} onAdicionar={adicionarItem} />
       ) : aba === "dashboard" ? (
-        <DashboardCompras cards={cards} fases={fases} movimentos={movimentos} onAbrir={setAberto} />
+        <>
+          {vm && <div style={{ background: "#fff", borderLeft: "4px solid #39DF18", borderRadius: 6, padding: "8px 14px", marginBottom: 12, fontSize: 12, color: "#555" }}>Dashboard de <b>{mesAtualRotulo()}</b>: cards criados no mês + os de meses anteriores ainda abertos. Ele é encerrado e guardado no histórico mensal no último dia do mês.</div>}
+          {!vm && <div style={{ background: "#fff", borderLeft: "4px solid #39DF18", borderRadius: 6, padding: "8px 14px", marginBottom: 12, fontSize: 12, color: "#555" }}>Dashboard do <b>ciclo atual</b>. Ao encerrar o ciclo, ele vai para o histórico e este quadro recomeça.</div>}
+          <DashboardCompras cards={vm ? cards.filter((c) => noMesAtual(c, fases)) : cards} fases={fases} movimentos={movimentos} onAbrir={setAberto} />
+        </>
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${fases.length}, minmax(230px, 1fr))`, gap: 12, overflowX: "auto", alignItems: "start" }}>
           {fases.map((col) => {
@@ -238,6 +258,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
       )}
       {novo && <NovoCard quadro={quadro} fases={fases} grupos={grupos} usuario={usuario} nome={nome} onFechar={() => setNovo(false)}
         onCriado={(c) => { setCards((l) => [...l, c]); setNovo(false); setAba("quadro"); setAberto(c.id); }} />}
+      {encerrando && <EncerrarCiclo cards={cards} fases={fases} onFechar={() => setEncerrando(false)} onOk={() => { setEncerrando(false); setVersaoHist((v) => v + 1); setAba("historico"); carregar(); carregarMovs(); }} />}
       {editandoFases && <EditarFases quadro={quadro} fases={fases} cards={cards} onFechar={() => setEditandoFases(false)} onSalvo={() => { setEditandoFases(false); carregar(); }} />}
       {importando && (
         <ImportarPPI fases={fases} usuario={usuario} nome={nome} onFechar={() => setImportando(false)} onConcluir={() => { setImportando(false); carregar(); }} />
@@ -940,6 +961,140 @@ function Solicitacoes({ cards, fases, onAbrir, onAdicionar }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+const btn = { border: "none", borderRadius: 4, padding: "7px 14px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer" };
+
+function EncerrarCiclo({ cards, fases, onFechar, onOk }) {
+  const hoje = new Date().toLocaleDateString("pt-BR");
+  const [nome, setNome] = useState(`Ciclo até ${hoje}`);
+  const [ocupado, setOcupado] = useState(false);
+  const [erro, setErro] = useState("");
+  const fim = fasesFim(fases);
+  const arquivar = cards.filter((c) => fim.has(c.status)).length;
+  const seguem = cards.length - arquivar;
+  async function confirmar() {
+    setErro(""); setOcupado(true);
+    const { error } = await supabase.rpc("compras_encerrar_ciclo", { p_nome: nome.trim() });
+    setOcupado(false);
+    if (error) { setErro(error.message); return; }
+    onOk();
+  }
+  return (
+    <div onClick={onFechar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 1200, display: "flex", justifyContent: "center", alignItems: "flex-start", overflowY: "auto", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 10, width: "100%", maxWidth: 480, fontFamily: font, overflow: "hidden" }}>
+        <div style={{ background: "#c62828", color: "#fff", padding: "12px 20px", fontWeight: 800 }}>Encerrar ciclo de Compras Produção</div>
+        <div style={{ padding: 20, fontSize: 13, color: "#444" }}>
+          <label style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#555", marginBottom: 4, textTransform: "uppercase" }}>Nome do ciclo</label>
+          <input value={nome} onChange={(e) => setNome(e.target.value)} maxLength={80} style={{ width: "100%", boxSizing: "border-box", padding: "9px 10px", border: "1px solid #ccc", borderRadius: 4, fontSize: 14, fontFamily: font }} />
+          <div style={{ marginTop: 14, lineHeight: 1.5 }}>
+            O dashboard e o quadro deste ciclo serão guardados no histórico (com uma foto de todos os {cards.length} cards).<br />
+            <b>{arquivar}</b> card(s) finalizado(s) ou cancelado(s) saem do quadro.<br />
+            <b>{seguem}</b> card(s) em andamento continuam no quadro novo.<br />
+            O dashboard recomeça em branco. Esta ação não pode ser desfeita.
+          </div>
+          {erro && <div style={{ color: "#c00", marginTop: 10 }}>{erro}</div>}
+          <div style={{ marginTop: 16, display: "flex", gap: 8 }}>
+            <button onClick={confirmar} disabled={ocupado || nome.trim().length < 2} style={{ ...btn, background: "#c62828", color: "#fff", padding: "10px 18px" }}>{ocupado ? "Encerrando…" : "Encerrar ciclo"}</button>
+            <button onClick={onFechar} style={{ ...btn, background: "#fff", border: "1px solid #ccc", padding: "10px 18px" }}>Cancelar</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function HistoricoCompras({ quadro, versao }) {
+  const [lista, setLista] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState("");
+  const [aberto, setAberto] = useState(null);   // { h, snap }
+  const [abrindo, setAbrindo] = useState("");
+  useEffect(() => {
+    let vivo = true;
+    setCarregando(true);
+    supabase.from("compras_ciclos_hist").select("id, tipo, nome, periodo_inicio, periodo_fim, encerrado_em, encerrado_por, resumo").eq("quadro", quadro).order("periodo_fim", { ascending: false })
+      .then(({ data, error }) => { if (!vivo) return; if (error) setErro(error.message + " (o SQL do histórico foi rodado?)"); setLista(data || []); setCarregando(false); });
+    return () => { vivo = false; };
+  }, [quadro, versao]);
+  async function abrir(h) {
+    setAbrindo(h.id);
+    const { data, error } = await supabase.from("compras_ciclos_hist").select("snapshot").eq("id", h.id).single();
+    setAbrindo("");
+    if (error) { setErro(error.message); return; }
+    setAberto({ h, snap: data.snapshot });
+  }
+  const d = (x) => new Date(x).toLocaleDateString("pt-BR");
+  if (carregando) return <div style={{ color: "#888", padding: 30 }}>Carregando…</div>;
+  return (
+    <div>
+      {erro && <div style={{ color: "#c00", marginBottom: 10 }}>{erro}</div>}
+      {!lista.length ? (
+        <div style={{ color: "#888", padding: 30, background: "#fff", borderRadius: 8 }}>
+          {quadro === "producao" ? "Nenhum ciclo encerrado ainda. Use “Encerrar ciclo” para guardar o dashboard e começar um quadro novo." : "Nenhum mês encerrado ainda. O dashboard de cada mês é guardado aqui automaticamente no último dia do mês."}
+        </div>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(280px,1fr))", gap: 10 }}>
+          {lista.map((h) => (
+            <div key={h.id} style={{ background: "#fff", borderRadius: 8, padding: 14, borderTop: "4px solid #111" }}>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>{h.nome}</div>
+              <div style={{ fontSize: 11, color: "#888", marginBottom: 8 }}>{d(h.periodo_inicio)} a {d(h.periodo_fim)}{h.tipo === "ciclo" ? ` · encerrado por ${h.encerrado_por || "—"}` : ""}</div>
+              <div style={{ display: "flex", gap: 12, fontSize: 12, flexWrap: "wrap" }}>
+                <span><b>{h.resumo.total ?? 0}</b> cards</span>
+                <span style={{ color: "#2e7d32" }}><b>{h.resumo.finalizados ?? 0}</b> finalizados</span>
+                <span style={{ color: "#e08600" }}><b>{h.resumo.em_andamento ?? 0}</b> em andamento</span>
+                <span style={{ color: "#c62828" }}><b>{h.resumo.cancelados ?? 0}</b> cancelados</span>
+              </div>
+              <button onClick={() => abrir(h)} disabled={abrindo === h.id} style={{ ...btn, background: "#111", color: "#39DF18", marginTop: 10 }}>{abrindo === h.id ? "Abrindo…" : "Ver dashboard e cards"}</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {aberto && <VerHistorico h={aberto.h} snap={aberto.snap} onFechar={() => setAberto(null)} />}
+    </div>
+  );
+}
+
+function VerHistorico({ h, snap, onFechar }) {
+  const [aba, setAba] = useState("dash");
+  const cards = snap.cards || [];
+  const fases = snap.fases || [];
+  const nomeF = (id) => ((fases.find((f) => f.id === id)) || {}).label || id;
+  const th = { textAlign: "left", padding: 5, fontSize: 10, textTransform: "uppercase", color: "#888" };
+  const td = { padding: 5, fontSize: 12, verticalAlign: "top" };
+  return (
+    <div onClick={onFechar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 1100, display: "flex", justifyContent: "center", alignItems: "flex-start", overflowY: "auto", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#f4f5f7", borderRadius: 10, width: "100%", maxWidth: 1100, fontFamily: font, overflow: "hidden" }}>
+        <div style={{ background: "#111", color: "#fff", padding: "12px 20px", display: "flex", justifyContent: "space-between" }}>
+          <span style={{ fontWeight: 800 }}>{h.tipo === "mes" ? "Dashboard encerrado" : "Ciclo encerrado"} — {h.nome} <span style={{ fontWeight: 500, color: "#aaa", fontSize: 12 }}>(somente leitura)</span></span>
+          <span onClick={onFechar} style={{ cursor: "pointer" }}>✕</span>
+        </div>
+        <div style={{ padding: 16 }}>
+          <div style={{ display: "flex", gap: 4, marginBottom: 12, borderBottom: "2px solid #ddd" }}>
+            {[["dash", "Dashboard"], ["cards", `Cards (${cards.length})`]].map(([id, r]) => (
+              <button key={id} onClick={() => setAba(id)} style={{ background: aba === id ? "#111" : "transparent", color: aba === id ? "#39DF18" : "#555", border: "none", borderRadius: "6px 6px 0 0", padding: "7px 16px", fontWeight: 800, fontSize: 12, fontFamily: font, cursor: "pointer" }}>{r}</button>
+            ))}
+          </div>
+          {aba === "dash" ? <DashboardCompras cards={cards} fases={fases} movimentos={snap.movimentos || []} onAbrir={() => {}} /> : (
+            <div style={{ background: "#fff", borderRadius: 8, padding: 10, overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead><tr><th style={th}>Card</th><th style={th}>Insumo / pedido</th><th style={th}>Fase</th><th style={th}>Criado</th><th style={th}>Responsável</th><th style={th}>Valor aprovado</th></tr></thead>
+                <tbody>{cards.map((c) => (
+                  <tr key={c.id} style={{ borderTop: "1px solid #eee" }}>
+                    <td style={{ ...td, fontWeight: 800 }}>{refCard(c)}</td>
+                    <td style={{ ...td, overflowWrap: "anywhere" }}>{c.nome_fantasia || c.nome}</td>
+                    <td style={td}>{nomeF(c.status)}</td>
+                    <td style={td}>{new Date(c.criado_em).toLocaleDateString("pt-BR")}</td>
+                    <td style={td}>{c.responsavel_nome || "—"}</td>
+                    <td style={td}>{c.valor_aprovado ? Number(c.valor_aprovado).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "—"}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
