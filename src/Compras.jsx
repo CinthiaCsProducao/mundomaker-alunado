@@ -41,13 +41,16 @@ function MoedaInput({ value, onChange, style, placeholder }) {
     const t = String(n); const i = t.indexOf(".");
     if (i >= 0) casas = Math.min(5, Math.max(2, t.length - i - 1)); // preserva valores importados com mais casas
   }
-  const texto = vazio ? "" : n.toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: casas, maximumFractionDigits: casas });
+  const texto = vazio ? "" : n.toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
   return (
-    <input inputMode="numeric" value={texto} placeholder={placeholder || "R$ 0,00"} style={style}
-      onChange={(e) => {
-        const dig = e.target.value.replace(/\D/g, "");
-        onChange(dig ? parseInt(dig, 10) / Math.pow(10, casas) : "");
-      }} />
+    <div style={{ position: "relative", width: "100%" }}>
+      <span style={{ position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)", fontSize: 13, fontWeight: 700, color: "#555", pointerEvents: "none" }}>R$</span>
+      <input inputMode="numeric" value={texto} placeholder={placeholder || "0,00"} style={{ ...style, paddingLeft: 32 }}
+        onChange={(e) => {
+          const dig = e.target.value.replace(/\D/g, "");
+          onChange(dig ? parseInt(dig, 10) / Math.pow(10, casas) : "");
+        }} />
+    </div>
   );
 }
 const COTACAO_VAZIA = () => ({ fornecedor: "", link: "", valor_unit: "", qtd: "", frete: "", prazo: "" });
@@ -130,7 +133,7 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
       let extra = {};
       if (!alvo.exige_aprovacao && !ehCancelada(alvo) && card.aprovado_em) {
         if (!podeAprovar) { alert("Esta compra já foi aprovada. Só o gestor pode voltá-la para antes da aprovação."); return; }
-        extra = { aprovado_por: null, aprovado_em: null, valor_aprovado: null };
+        extra = { aprovado_por: null, aprovado_em: null, valor_aprovado: null, valor_unit_aprovado: null, qtd_aprovada: null, frete_aprovado: null };
       }
       if (ehCancelada(alvo) && !window.confirm(`Cancelar "${card.nome_fantasia || card.nome}"? Ele sai do dashboard e fica só como histórico.`)) return;
       await salvarCampos(card.id, { status, ...extra });
@@ -267,7 +270,9 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
     link: card.link || "",
     ultimo_valor: card.ultimo_valor ?? "",
     comparativo: card.comparativo || "",
-    valor_aprovado: card.valor_aprovado ?? "",
+    vu_aprov: card.valor_unit_aprovado ?? "",
+    qtd_aprov: card.qtd_aprovada ?? "",
+    frete_aprov: card.frete_aprovado ?? "",
     status: card.status,
     cotacoes: (card.cotacoes && card.cotacoes.length ? card.cotacoes : [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()]),
   }));
@@ -300,6 +305,17 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
   const { linhas, melhor } = analisarCotacoes(f.cotacoes);
   const ultimo = parseFloat(f.ultimo_valor);
   // saldo após a compra = necessidade − quantidade comprada (quantidade cotada real da melhor cotação)
+  const vuA = parseFloat(f.vu_aprov) || 0, qtdA = parseFloat(f.qtd_aprov) || 0, freteA = parseFloat(f.frete_aprov) || 0;
+  const totalAprov = vuA > 0 && qtdA > 0 ? Math.round((vuA * qtdA + freteA) * 100) / 100
+    : (card.valor_aprovado !== null && card.valor_aprovado !== undefined && !card.valor_unit_aprovado ? Number(card.valor_aprovado) : null);
+  const camposAprov = () => ({
+    valor_aprovado: totalAprov, valor_unit_aprovado: vuA > 0 ? vuA : null, qtd_aprovada: qtdA > 0 ? qtdA : null, frete_aprovado: freteA > 0 ? freteA : null,
+  });
+  const usarMelhor = () => {
+    if (!melhor) return;
+    const c = f.cotacoes[melhor.i];
+    setF((x) => ({ ...x, vu_aprov: parseFloat(c.valor_unit) || "", qtd_aprov: parseFloat(c.qtd) || "", frete_aprov: parseFloat(c.frete) || "" }));
+  };
   const qComprada = melhor ? (parseFloat(f.cotacoes[melhor.i].qtd) || 0) : 0;
   const saldoApos = Math.round((qNec - qComprada) * 100) / 100;
 
@@ -310,7 +326,7 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
         nome_fantasia: f.nome_fantasia.trim() || null, especificacao: f.especificacao, qtd_necessaria: qNec, qtd_com_10: q10, unidade: f.unidade,
         data_necessaria: f.data_necessaria || null, link: f.link, ultimo_valor: f.ultimo_valor === "" ? null : parseFloat(f.ultimo_valor),
         comparativo: f.comparativo, cotacoes: f.cotacoes,
-        ...(podeAprovar ? { valor_aprovado: f.valor_aprovado === "" ? null : parseFloat(f.valor_aprovado) } : {}),
+        ...(podeAprovar ? camposAprov() : {}),
       });
       onFechar();
     } catch (e) { alert("Não salvou: " + e.message); }
@@ -318,13 +334,13 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
   }
   async function aprovar() {
     try {
-      await onSalvar(card.id, { cotacoes: f.cotacoes, comparativo: f.comparativo, valor_aprovado: f.valor_aprovado !== "" ? parseFloat(f.valor_aprovado) : (melhor ? Math.round(melhor.geral * 100) / 100 : null), status: faseAprova, aprovado_por: nome, aprovado_em: new Date().toISOString() });
+      await onSalvar(card.id, { cotacoes: f.cotacoes, comparativo: f.comparativo, ...(totalAprov !== null || !melhor ? camposAprov() : { valor_aprovado: Math.round(melhor.geral * 100) / 100, valor_unit_aprovado: parseFloat(f.cotacoes[melhor.i].valor_unit) || null, qtd_aprovada: parseFloat(f.cotacoes[melhor.i].qtd) || null, frete_aprovado: parseFloat(f.cotacoes[melhor.i].frete) || null }), status: faseAprova, aprovado_por: nome, aprovado_em: new Date().toISOString() });
       onFechar();
     } catch (e) { alert(e.message); }
   }
   async function tirarAprovacao() {
     if (!window.confirm("Retirar a aprovação e voltar o card para a fase de espera da aprovação?")) return;
-    try { await onSalvar(card.id, { status: faseEspera, aprovado_por: null, aprovado_em: null, valor_aprovado: null }); onFechar(); } catch (e) { alert(e.message); }
+    try { await onSalvar(card.id, { status: faseEspera, aprovado_por: null, aprovado_em: null, valor_aprovado: null, valor_unit_aprovado: null, qtd_aprovada: null, frete_aprovado: null }); onFechar(); } catch (e) { alert(e.message); }
   }
 
   return (
@@ -457,16 +473,31 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
             })() : <div style={{ fontSize: 13, color: "#888" }}>Preencha valor unitário e quantidade em pelo menos uma cotação.</div>}
           </div>
 
-          <Campo rotulo={`Valor aprovado para compra (total com frete)${podeAprovar ? "" : " — definido pelo gestor"}`}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <div style={{ width: 200 }}><MoedaInput value={f.valor_aprovado} onChange={(v) => podeAprovar && set("valor_aprovado", v)} style={{ ...inp, background: podeAprovar ? "#fff" : "#f3f3f3", fontWeight: 800 }} /></div>
-              {podeAprovar && melhor && (
-                <button onClick={() => set("valor_aprovado", Math.round(melhor.geral * 100) / 100)}
-                  style={{ background: "none", border: "1px solid #bbb", borderRadius: 4, padding: "5px 10px", fontSize: 12, cursor: "pointer", fontFamily: font }}>usar o melhor valor ({brl(melhor.geral)})</button>
-              )}
-              <span style={{ fontSize: 11, color: "#888" }}>Alimenta o "valor real de compra" do dashboard.</span>
+          <div>
+            <div style={{ fontSize: 10, fontWeight: 700, color: "#888", textTransform: "uppercase", marginBottom: 3 }}>Valor aprovado para compra{podeAprovar ? "" : " — definido pelo gestor"}</div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", background: "#f7fbf6", border: "1px solid #dcefd8", borderRadius: 8, padding: 12 }}>
+              <Campo rotulo="Valor unitário" largura="1 1 150px">
+                <MoedaInput value={f.vu_aprov} onChange={(v) => podeAprovar && set("vu_aprov", v)} style={{ ...inp, background: podeAprovar ? "#fff" : "#f3f3f3" }} />
+              </Campo>
+              <Campo rotulo="Quantidade" largura="1 1 110px">
+                <input type="number" value={f.qtd_aprov} disabled={!podeAprovar} onChange={(e) => set("qtd_aprov", e.target.value)} style={{ ...inp, background: podeAprovar ? "#fff" : "#f3f3f3" }} />
+              </Campo>
+              <Campo rotulo="Frete (se houver)" largura="1 1 140px">
+                <MoedaInput value={f.frete_aprov} onChange={(v) => podeAprovar && set("frete_aprov", v)} style={{ ...inp, background: podeAprovar ? "#fff" : "#f3f3f3" }} />
+              </Campo>
+              <Campo rotulo="Valor total aprovado" largura="1 1 170px">
+                <div style={{ ...inp, background: "#e8f9e3", fontWeight: 800, color: "#1a8a00", fontSize: 15 }}>{totalAprov === null ? "—" : brl(totalAprov)}</div>
+              </Campo>
             </div>
-          </Campo>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 6, flexWrap: "wrap" }}>
+              {podeAprovar && melhor && (
+                <button onClick={usarMelhor} style={{ background: "none", border: "1px solid #bbb", borderRadius: 4, padding: "4px 10px", fontSize: 12, cursor: "pointer", fontFamily: font }}>
+                  usar a melhor cotação ({f.cotacoes[melhor.i].fornecedor || `cotação ${melhor.i + 1}`})
+                </button>
+              )}
+              <span style={{ fontSize: 11, color: "#888" }}>Total = valor unitário × quantidade + frete. Alimenta o "valor real de compra" do dashboard.</span>
+            </div>
+          </div>
 
           <Campo rotulo="Comparativo / melhor valor (justificativa)">
             <textarea value={f.comparativo} onChange={(e) => set("comparativo", e.target.value)} rows={3} style={{ ...inp, resize: "vertical" }} placeholder="Por que esta opção? Qualidade, prazo, risco…" />
