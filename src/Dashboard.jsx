@@ -952,7 +952,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio, modo = "oficina" }) 
   const ehClass = modo === "class";
   const nomeAba = ehClass ? "Class" : "Inspiramaker";
   const progRot = ehClass ? "MakerLab Class" : "MakerLab Oficina";
-  const rotComp = ehClass ? "Caixa coletiva" : "Complementar";
+  const rotComp = ehClass ? "Coletiva" : "Complementar";
   const legenda = ehClass
     ? "1 projeto por aluno; caixa coletiva: 1 para cada 7 alunos da série (arredondado para cima)"
     : "1 caixa a cada 4 alunos (arredondado para cima; Belo Futuro: a cada 3; Produsom e Resgate em ação: 1 por aluno)";
@@ -1425,7 +1425,7 @@ function InspiramakerDashboard({ onVoltar, onGerarRomaneio, modo = "oficina" }) 
                     <th style={{ padding: "8px 14px", textAlign: "right", fontSize: 10, fontWeight: 700, color: "#888", textTransform: "uppercase", whiteSpace: "nowrap" }}>Total</th>
                     <th style={{ padding: "8px 14px", textAlign: "right", fontSize: 10, fontWeight: 700, color: "#39DF18", textTransform: "uppercase", whiteSpace: "nowrap", fontStyle: "italic" }}>Base</th>
                     <th style={{ padding: "8px 14px", textAlign: "center", fontSize: 10, fontWeight: 700, color: "#888", textTransform: "uppercase" }}>Prof.</th>
-                    <th style={{ padding: "8px 14px", textAlign: "right", fontSize: 10, fontWeight: 700, color: "#FFA300", textTransform: "uppercase", whiteSpace: "nowrap", fontStyle: "italic" }}>Compl.</th>
+                    <th style={{ padding: "8px 14px", textAlign: "right", fontSize: 10, fontWeight: 700, color: "#FFA300", textTransform: "uppercase", whiteSpace: "nowrap", fontStyle: "italic" }}>{ehClass ? "Coletiva" : "Compl."}</th>
                   </tr>
                 </thead>
                 <tbody>
