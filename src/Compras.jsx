@@ -828,11 +828,11 @@ function ArquivosPPI() {
   );
 }
 
+// Valor estimado = valor da última compra (unitário) × quantidade necessária
 function valorEstimado(c) {
-  const { melhor } = analisarCotacoes(c.cotacoes);
-  if (melhor) return { v: melhor.geral, cotado: true };
   const u = parseFloat(c.ultimo_valor);
-  return { v: u > 0 ? u * (parseFloat(c.qtd_com_10) || 0) : 0, cotado: false };
+  const q = parseFloat(c.qtd_necessaria) || 0;
+  return { v: u > 0 ? u * q : 0 };
 }
 
 function DashboardCompras({ cards: todosCards, fases: todasFases, movimentos, onAbrir }) {
@@ -894,7 +894,7 @@ function DashboardCompras({ cards: todosCards, fases: todasFases, movimentos, on
         {tile(parados.length, `Parados há ${limite}+ dias`, parados.length ? "#c62828" : "#111")}
         {tile(atrasados.length, "Passou da data necessária", atrasados.length ? "#c62828" : "#111")}
         {tile(semCotacao.length, "Sem cotação preenchida")}
-        {tile(brl(somaEst(abertos)), "Valor estimado em andamento")}
+        {tile(brl(somaEst(abertos)), "Valor estimado em andamento (últ. compra × qtd. necessária)")}
         {tile(cicloMedio === null ? "—" : `${cicloMedio.toFixed(1).replace(".", ",")} d`, "Tempo médio até receber")}
       </div>
 
