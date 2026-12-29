@@ -4,6 +4,7 @@ import Dashboard from "./Dashboard";
 import Privacidade from "./Privacidade";
 import RomaneioPublico from "./RomaneioPublico";
 import TransicaoComercial from "./TransicaoComercial";
+import SolicitacaoCompra from "./SolicitacaoCompra";
 
 function App() {
   return (
@@ -14,6 +15,7 @@ function App() {
         <Route path="/r/:token" element={<RomaneioPublico />} />
         <Route path="/privacidade" element={<Privacidade />} />
         <Route path="/comercial" element={<TransicaoComercial />} />
+        <Route path="/compras-vila-madalena" element={<SolicitacaoCompra />} />
         <Route path="/dashboard" element={<Dashboard />} />
       </Routes>
     </BrowserRouter>

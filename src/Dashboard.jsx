@@ -2371,6 +2371,21 @@ export default function Dashboard() {
     );
   }
 
+  if (perm.comprasExclusivo && perm.compras && !isAdmin) {
+    return (
+      <div style={{ minHeight: "100vh", background: "#f4f4f4", fontFamily: font }}>
+        <div style={{ background: "#231F20", color: "#fff", padding: "12px clamp(16px,4vw,40px)", display: "flex", alignItems: "center", gap: 14 }}>
+          <LogoMM size={30} cor="#39DF18" />
+          <div style={{ fontWeight: 800, fontSize: 15 }}>Mundo Maker · Compras Vila Madalena</div>
+          <div style={{ marginLeft: "auto", fontSize: 12, opacity: 0.8 }}>{equipeLogada?.equipe}</div>
+          <button onClick={handleLogout} style={{ background: "transparent", color: "#fff", border: "1px solid #666", borderRadius: 4, padding: "6px 14px", fontSize: 12, fontWeight: 800, fontFamily: font, cursor: "pointer" }}>SAIR</button>
+        </div>
+        <Compras semVoltar usuario={equipeLogada?.email || ""} nome={equipeLogada?.equipe}
+          podeAprovar={!!perm.comprasAprovar} isAdmin={false} />
+      </div>
+    );
+  }
+
   const itensMenu = [
     { grupo: "Geral", itens: [
       { id: "dashboard", label: "Início", show: true },
@@ -2387,8 +2402,8 @@ export default function Dashboard() {
       { id: "etiquetas", label: "Etiquetas", show: !!(perm.etiquetas || isAdmin) },
       { id: "histetiquetas", label: "Hist. Etiquetas", show: !!(perm.etiquetasHistorico || isAdmin) },
     ] },
-    { grupo: "Compras", itens: [
-      { id: "compras", label: "Compras", show: !!(perm.compras || isAdmin) },
+    { grupo: "Compras Vila Madalena", itens: [
+      { id: "compras", label: "Compras Vila Madalena", show: !!(perm.compras || isAdmin) },
     ] },
     { grupo: "Cadastros", itens: [
       { id: "baseescolas", label: "Base Escolas", show: !!perm.baseEscolas || !!perm.baseEscolasRelatos },

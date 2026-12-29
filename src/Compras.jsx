@@ -23,7 +23,7 @@ const nomeFase = (id, fases) => ((fases || FASES_PADRAO).find((c) => c.id === id
 const ehCancelada = (f) => !!(f && (f.cancelada || /cancel/i.test(f.label || "")));
 const fasesFim = (fases) => new Set((fases || []).filter((f) => f.final || ehCancelada(f)).map((f) => f.id));
 const fmtDur = (d) => (d === null || d === undefined ? "—" : d < 1 ? `${Math.max(1, Math.round(d * 24))} h` : `${d.toFixed(1).replace(".", ",")} d`);
-const refCard = (c) => (String(c.mtr_id || "").startsWith("MANUAL") ? "manual" : `#MTR${c.mtr_id}`);
+const refCard = (c) => (c.protocolo ? c.protocolo : String(c.mtr_id || "").startsWith("MANUAL") ? "manual" : `#MTR${c.mtr_id}`);
 const iniciais = (n) => String(n || "?").trim().split(/\s+/).slice(0, 2).map((x) => x[0]).join("").toUpperCase();
 const CORES_AVATAR = ["#1e88e5", "#7e57c2", "#e08600", "#2e7d32", "#c62828", "#00838f", "#6d4c41"];
 const corAvatar = (txt) => CORES_AVATAR[[...String(txt || "")].reduce((a, ch) => a + ch.charCodeAt(0), 0) % CORES_AVATAR.length];
@@ -68,7 +68,7 @@ function analisarCotacoes(cotacoes) {
   return { linhas, melhor };
 }
 
-export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin }) {
+export default function Compras({ onVoltar, semVoltar, usuario, nome, podeAprovar, isAdmin }) {
   const [cards, setCards] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
@@ -119,6 +119,30 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
     return data;
   }
 
+  function copiarLink() {
+    const url = `${window.location.origin}/compras-vila-madalena`;
+    if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => alert("Link copiado:\n" + url), () => window.prompt("Copie o link:", url));
+    else window.prompt("Copie o link:", url);
+  }
+
+  async function adicionarItem(base) {
+    const nomeItem = window.prompt("Nome do novo item desta solicitação (" + base.protocolo + "):");
+    if (!nomeItem || !nomeItem.trim()) return;
+    const irmaos = cards.filter((c) => c.protocolo === base.protocolo).length;
+    const { data, error } = await supabase.from("compras_cards").insert({
+      ppi_nome: "Formulário", mtr_id: `FORM-${base.protocolo}-${irmaos + 1}`, nome: nomeItem.trim(), grupo: base.grupo,
+      especificacao: base.especificacao, unidade: "Un", qtd_necessaria: 0, qtd_com_10: 0, data_necessaria: base.data_necessaria,
+      link: base.link, cotacoes: [COTACAO_VAZIA(), COTACAO_VAZIA(), COTACAO_VAZIA()], status: (fases[0] || {}).id || "cotar",
+      criado_por: usuario, origem: "formulario", protocolo: base.protocolo, solicitante_nome: base.solicitante_nome,
+      solicitante_email: base.solicitante_email, area: base.area, gestor_email: base.gestor_email, categoria: base.categoria,
+      finalidade: base.finalidade, prazo_ideal: base.prazo_ideal, pedido_original: base.pedido_original, anexos: base.anexos || [],
+      responsavel_email: base.responsavel_email, responsavel_nome: base.responsavel_nome,
+    }).select().single();
+    if (error) { alert(error.message); return; }
+    setCards((l) => [...l, data]);
+    setAberto(data.id);
+  }
+
   async function mover(card, status) {
     if (card.status === status) return;
     const alvo = fases.find((f) => f.id === status) || {};
@@ -144,10 +168,10 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
 
   return (
     <div style={{ fontFamily: font, background: "#f4f5f7", minHeight: "100vh", padding: "20px clamp(12px,2vw,28px)" }}>
-      <button onClick={onVoltar} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, color: "#555", fontFamily: font, padding: 0 }}>← Voltar ao Dashboard</button>
+      {!semVoltar && <button onClick={onVoltar} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 13, color: "#555", fontFamily: font, padding: 0 }}>← Voltar ao Dashboard</button>}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, margin: "8px 0 16px" }}>
         <div>
-          <div style={{ fontSize: 24, fontWeight: 800, color: "#111" }}>Compras</div>
+          <div style={{ fontSize: 24, fontWeight: 800, color: "#111" }}>Compras Vila Madalena</div>
           <div style={{ fontSize: 12, color: "#777" }}>{cards.length} card(s) · arraste para mudar de coluna · clique para abrir</div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -165,20 +189,23 @@ export default function Compras({ onVoltar, usuario, nome, podeAprovar, isAdmin 
           </select>
           <button onClick={() => setNovo(true)} style={{ ...btn, background: "#39DF18", color: "#000" }}>＋ Novo card</button>
           {isAdmin && <button onClick={() => setEditandoFases(true)} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>⚙ Fases</button>}
+          <button onClick={copiarLink} title="Link do formulário público de solicitação" style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>🔗 Link do formulário</button>
           <button onClick={() => setImportando(true)} style={{ ...btn, background: "#111", color: "#39DF18" }}>⬆ Importar PPI</button>
           <button onClick={carregar} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>↻</button>
         </div>
       </div>
 
       <div style={{ display: "flex", gap: 4, marginBottom: 14, borderBottom: "2px solid #ddd" }}>
-        {[["quadro", "Quadro"], ["dashboard", "Dashboard"], ["arquivos", "Arquivos do PPI"]].map(([id, rot]) => (
+        {[["quadro", "Quadro"], ["solicitacoes", "Solicitações"], ["dashboard", "Dashboard"], ["arquivos", "Arquivos do PPI"]].map(([id, rot]) => (
           <button key={id} onClick={() => setAba(id)}
             style={{ background: aba === id ? "#111" : "transparent", color: aba === id ? "#39DF18" : "#555", border: "none", borderRadius: "6px 6px 0 0", padding: "8px 18px", fontWeight: 800, fontSize: 13, fontFamily: font, cursor: "pointer" }}>{rot}</button>
         ))}
       </div>
 
       {erro && <div style={{ color: "#c00", marginBottom: 12 }}>{erro}</div>}
-      {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "dashboard" ? (
+      {aba === "arquivos" ? <ArquivosPPI /> : carregando ? <div style={{ color: "#888", padding: 30 }}>Carregando…</div> : aba === "solicitacoes" ? (
+        <Solicitacoes cards={cards} fases={fases} onAbrir={setAberto} onAdicionar={adicionarItem} />
+      ) : aba === "dashboard" ? (
         <DashboardCompras cards={cards} fases={fases} movimentos={movimentos} onAbrir={setAberto} />
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${fases.length}, minmax(230px, 1fr))`, gap: 12, overflowX: "auto", alignItems: "start" }}>
@@ -351,6 +378,12 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
             <div style={{ fontSize: 10, color: "#aaa" }}>{card.grupo || "—"} · {refCard(card)} · {card.ppi_nome}</div>
             <div style={{ fontSize: 18, fontWeight: 800, overflowWrap: "anywhere" }}>{card.nome_fantasia || card.nome}</div>
             {card.nome_fantasia && <div style={{ fontSize: 11, color: "#aaa", overflowWrap: "anywhere" }}>Nome no sistema: {card.nome}</div>}
+            {card.origem === "formulario" && (
+              <div style={{ fontSize: 11, color: "#39DF18", marginTop: 4, overflowWrap: "anywhere" }}>
+                Solicitado por {card.solicitante_nome} ({card.solicitante_email}) · {card.area} · {card.categoria} · {card.finalidade} · gestor: {card.gestor_email}
+                {card.prazo_ideal && <> · prazo ideal: {new Date(card.prazo_ideal).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</>}
+              </div>
+            )}
             <div style={{ fontSize: 12, color: "#ccc", marginTop: 4 }}>
               Aberto há <b style={{ color: "#fff" }}>{rotuloDias(dias(card.criado_em))}</b> (desde {new Date(card.criado_em).toLocaleDateString("pt-BR")})
               {!final && <> · na fase <b style={{ color: "#fff" }}>{nomeFase(card.status, fases)}</b> há <b style={{ color: dias(card.fase_desde) >= 7 ? "#FFA300" : "#39DF18" }}>{rotuloDias(dias(card.fase_desde))}</b></>}
@@ -820,6 +853,38 @@ function DashboardCompras({ cards: todosCards, fases: todasFases, movimentos, on
           <div style={{ fontSize: 10, color: "#999", marginTop: 6 }}>Colunas na ordem das fases: {fases.map((c) => c.label).join(" → ")}.</div>
         </div>
       </div>
+      {[["area", "Por área demandante"], ["finalidade", "Por finalidade"]].map(([campo, titulo]) => {
+        const valores = [...new Set(cards.filter((c) => c[campo]).map((c) => c[campo]))].sort();
+        if (!valores.length) return null;
+        return (
+          <div key={campo} style={caixa}>
+            <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", marginBottom: 10 }}>{titulo} (solicitações do formulário)</div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead><tr style={{ color: "#888", fontSize: 10, textTransform: "uppercase" }}>
+                  <th style={{ textAlign: "left", padding: 4 }}>{campo === "area" ? "Área" : "Finalidade"}</th>
+                  {fases.map((col) => <th key={col.id} title={col.label} style={{ padding: 4, color: col.cor }}>●</th>)}
+                  <th style={{ padding: 4 }}>Total</th>
+                  <th style={{ padding: 4 }}>Valor previsto</th>
+                </tr></thead>
+                <tbody>
+                  {valores.map((g) => {
+                    const lista = cards.filter((c) => c[campo] === g);
+                    return (
+                      <tr key={g} style={{ borderTop: "1px solid #f0f0f0" }}>
+                        <td style={{ padding: 4, fontWeight: 600 }}>{g}</td>
+                        {fases.map((col) => <td key={col.id} style={{ padding: 4, textAlign: "center", color: "#444" }}>{lista.filter((c) => c.status === col.id).length || "·"}</td>)}
+                        <td style={{ padding: 4, textAlign: "center", fontWeight: 800 }}>{lista.length}</td>
+                        <td style={{ padding: 4, textAlign: "center" }}>{somaEst(lista).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })}
       <div style={caixa}>
         <div style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", marginBottom: 10 }}>Por responsável (em andamento)</div>
         {(() => {
@@ -844,6 +909,33 @@ function DashboardCompras({ cards: todosCards, fases: todasFases, movimentos, on
         })()}
       </div>
       <div style={{ fontSize: 11, color: "#999" }}>Valor previsto = melhor cotação com frete (sem cotação: última compra × quantidade com 10%). Valor real = valor aprovado para compra pelo gestor. Tempo até aprovação = da criação do card até chegar na fase que espera aprovação; tempo de aprovação = dali até o gestor aprovar.{nCancelados > 0 ? ` ${nCancelados} card(s) cancelado(s) não são contados.` : ""}</div>
+    </div>
+  );
+}
+
+function Solicitacoes({ cards, fases, onAbrir, onAdicionar }) {
+  const lista = cards.filter((c) => c.origem === "formulario").sort((a, b) => new Date(b.criado_em) - new Date(a.criado_em));
+  const th = { textAlign: "left", padding: "6px 8px", fontSize: 10, textTransform: "uppercase", color: "#888" };
+  const td = { padding: "6px 8px", fontSize: 12, verticalAlign: "top" };
+  if (!lista.length) return <div style={{ color: "#888", padding: 30 }}>Nenhuma solicitação recebida pelo formulário ainda. Use o botão “Link do formulário” para compartilhar.</div>;
+  return (
+    <div style={{ background: "#fff", borderRadius: 8, padding: 12, overflowX: "auto" }}>
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead><tr><th style={th}>Protocolo</th><th style={th}>Data</th><th style={th}>Solicitante</th><th style={th}>Área</th><th style={th}>Finalidade</th><th style={th}>Categoria</th><th style={th}>Pedido</th><th style={th}>Fase</th><th style={th}></th></tr></thead>
+        <tbody>
+          {lista.map((c) => (
+            <tr key={c.id} style={{ borderTop: "1px solid #eee" }}>
+              <td style={{ ...td, fontWeight: 800, cursor: "pointer" }} onClick={() => onAbrir(c.id)}>{c.protocolo}</td>
+              <td style={td}>{new Date(c.criado_em).toLocaleDateString("pt-BR")}</td>
+              <td style={td}>{c.solicitante_nome}<div style={{ color: "#999", fontSize: 10 }}>{c.solicitante_email}</div></td>
+              <td style={td}>{c.area}</td><td style={td}>{c.finalidade}</td><td style={td}>{c.categoria}</td>
+              <td style={{ ...td, maxWidth: 280, overflowWrap: "anywhere" }}>{c.nome_fantasia || c.nome}</td>
+              <td style={td}>{nomeFase(c.status, fases)}</td>
+              <td style={td}><button onClick={() => onAdicionar(c)} title="Criar outro card (item) para a mesma solicitação" style={{ border: "1px solid #ccc", background: "#fff", borderRadius: 4, padding: "3px 8px", fontSize: 11, cursor: "pointer", fontFamily: font }}>＋ item</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
