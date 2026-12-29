@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Estoque from "./Estoque";
 import { supabase } from "./supabaseClient";
 import { lerPPI, qtdNecessaria, qtdCom10, projetosDoInsumo } from "./comprasPPI";
@@ -416,20 +416,56 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
   const qComprada = melhor ? (parseFloat(f.cotacoes[melhor.i].qtd) || 0) : 0;
   const saldoApos = Math.round((qNec - qComprada) * 100) / 100;
 
+  // Campos que o botão Salvar e o salvamento automático gravam (o valor aprovado só vai se a pessoa for gestor)
+  const camposParaSalvar = () => ({
+    nome_fantasia: f.nome_fantasia.trim() || null, especificacao: f.especificacao, qtd_necessaria: qNec, qtd_com_10: q10, unidade: f.unidade,
+    data_necessaria: f.data_necessaria || null, link: f.link, ultimo_valor: f.ultimo_valor === "" ? null : parseFloat(f.ultimo_valor),
+    comparativo: f.comparativo, cotacoes: f.cotacoes,
+    ...(podeAprovar ? camposAprov() : {}),
+  });
+  const payloadAtual = camposParaSalvar();
+  const jsonAtual = JSON.stringify(payloadAtual);
+  const salvoRef = useRef(null);          // último conteúdo gravado
+  const payloadRef = useRef(payloadAtual);
+  const jsonRef = useRef(jsonAtual);
+  const onSalvarRef = useRef(onSalvar);
+  const semFlushRef = useRef(false);
+  payloadRef.current = payloadAtual; jsonRef.current = jsonAtual; onSalvarRef.current = onSalvar;
+  const [auto, setAuto] = useState({ estado: "", em: null, msg: "" });
+
+  // salvamento automático: 2 s depois da última digitação
+  useEffect(() => {
+    if (salvoRef.current === null) { salvoRef.current = jsonAtual; return undefined; }
+    if (jsonAtual === salvoRef.current) return undefined;
+    const t = setTimeout(async () => {
+      const enviado = jsonRef.current;
+      setAuto({ estado: "salvando", em: null, msg: "" });
+      try {
+        await onSalvarRef.current(card.id, payloadRef.current);
+        salvoRef.current = enviado;
+        setAuto({ estado: "salvo", em: new Date(), msg: "" });
+      } catch (e) { setAuto({ estado: "erro", em: null, msg: e.message }); }
+    }, 2000);
+    return () => clearTimeout(t);
+  }, [jsonAtual, card.id]);
+  // ao fechar com alteração ainda não gravada, grava antes de sair
+  useEffect(() => () => {
+    if (!semFlushRef.current && salvoRef.current !== null && jsonRef.current !== salvoRef.current) {
+      onSalvarRef.current(card.id, payloadRef.current).catch(() => {});
+    }
+  }, [card.id]);
+
   async function salvar() {
     setSalvando(true);
     try {
-      await onSalvar(card.id, {
-        nome_fantasia: f.nome_fantasia.trim() || null, especificacao: f.especificacao, qtd_necessaria: qNec, qtd_com_10: q10, unidade: f.unidade,
-        data_necessaria: f.data_necessaria || null, link: f.link, ultimo_valor: f.ultimo_valor === "" ? null : parseFloat(f.ultimo_valor),
-        comparativo: f.comparativo, cotacoes: f.cotacoes,
-        ...(podeAprovar ? camposAprov() : {}),
-      });
+      await onSalvar(card.id, payloadAtual);
+      salvoRef.current = jsonAtual;
       onFechar();
     } catch (e) { alert("Não salvou: " + e.message); }
     setSalvando(false);
   }
   async function aprovar() {
+    semFlushRef.current = true;
     try {
       await onSalvar(card.id, { cotacoes: f.cotacoes, comparativo: f.comparativo, ...(totalAprov !== null || !melhor ? camposAprov() : { valor_aprovado: Math.round(melhor.geral * 100) / 100, valor_unit_aprovado: parseFloat(f.cotacoes[melhor.i].valor_unit) || null, qtd_aprovada: parseFloat(f.cotacoes[melhor.i].qtd) || null, frete_aprovado: parseFloat(f.cotacoes[melhor.i].frete) || null }), status: faseAprova, aprovado_por: nome, aprovado_em: new Date().toISOString() });
       onFechar();
@@ -437,6 +473,7 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
   }
   async function tirarAprovacao() {
     if (!window.confirm("Retirar a aprovação e voltar o card para a fase de espera da aprovação?")) return;
+    semFlushRef.current = true;
     try { await onSalvar(card.id, { status: faseEspera, aprovado_por: null, aprovado_em: null, valor_aprovado: null, valor_unit_aprovado: null, qtd_aprovada: null, frete_aprovado: null }); onFechar(); } catch (e) { alert(e.message); }
   }
 
@@ -632,6 +669,9 @@ function CardDetalhe({ card, fases, responsaveis, podeAprovar, nome, onFechar, o
                   ? <button onClick={aprovar} style={{ background: "#39DF18", color: "#000", border: "none", borderRadius: 4, padding: "8px 16px", fontWeight: 800, cursor: "pointer", fontFamily: font }}>✔ Aprovar e liberar a compra</button>
                   : <span style={{ color: "#888" }}>Aguardando o gestor. Só ele libera a compra.</span>}
             </div>
+            <span style={{ fontSize: 11, color: auto.estado === "erro" ? "#c00" : "#888", marginLeft: "auto", marginRight: 4, paddingBottom: 10 }}>
+              {auto.estado === "salvando" ? "Salvando automaticamente…" : auto.estado === "salvo" ? `✓ Salvo automaticamente às ${auto.em.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : auto.estado === "erro" ? `Não salvou automaticamente: ${auto.msg}` : "As alterações são salvas automaticamente"}
+            </span>
             <button onClick={salvar} disabled={salvando} style={{ background: "#111", color: "#39DF18", border: "none", borderRadius: 4, padding: "9px 22px", fontWeight: 800, cursor: "pointer", fontFamily: font }}>
               {salvando ? "Salvando…" : "Salvar"}
             </button>
