@@ -150,7 +150,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
       const { saveAs } = await import("file-saver");
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet("Orçamento", { views: [{ showGridLines: false }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-      [1.4, 19.6, 18, 100, 17, 15.7, 20, 16, 1.7].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+      [1.4, 19.6, 26, 100, 17, 15.7, 15, 16, 1.7].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
       const fino = { style: "thin", color: { argb: "FF000000" } };
       const MOEDA = '_-"R$" * #,##0.00_-;-"R$" * #,##0.00_-;_-"R$" * "-"??_-;_-@_-';
 
@@ -164,16 +164,19 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
       const img = wb.addImage({ base64: LOGO_COTACAO, extension: "jpeg" });
       ws.addImage(img, { tl: { col: 7.35, row: 1.08 }, ext: { width: 58, height: 58 } });
 
-      // dados do pedido (esquerda) e faturamento/entrega (direita)
+      // dados do pedido (esquerda, valores na coluna C) e Dados de Faturamento / Entrega (direita)
       const esq = [["Data: ", new Date()], ["Solicitante: ", nome || usuario || ""], ["Linha:", cfg.linha], ["Prazo de Entrega: ", cfg.prazoEntrega],
         ["Forma de Pagamento: ", cfg.formaPgto], ["Prazo de Pagamento: ", cfg.prazoPgto], ["Qtde Parcelas: ", cfg.parcelas === "" ? "" : Number(cfg.parcelas) || cfg.parcelas]];
       esq.forEach(([rot, v], i) => {
-        ws.getCell(`B${6 + i}`).value = rot;
-        const c = ws.getCell(`D${6 + i}`); c.value = v; c.alignment = { horizontal: "left" };
+        const l = ws.getCell(`B${6 + i}`); l.value = rot; l.font = { bold: true };
+        const c = ws.getCell(`C${6 + i}`); c.value = v; c.alignment = { horizontal: "left", indent: 1 };
         if (v instanceof Date) c.numFmt = "dd/mm/yyyy hh:mm";
       });
-      const dir = ["Dados de Faturamento e Entrega", `RAZÃO SOCIAL: ${EMPRESA_COTACAO.razao}`, `CNPJ: ${EMPRESA_COTACAO.cnpj}`, `IE: ${EMPRESA_COTACAO.ie}`, EMPRESA_COTACAO.endereco, EMPRESA_COTACAO.email];
-      dir.forEach((txt, i) => { const c = ws.getCell(`F${6 + i}`); c.value = txt; c.alignment = { horizontal: "left" }; if (i === 0) c.font = { bold: true }; });
+      const dirD = ["Dados de Faturamento ", `RAZÃO SOCIAL: ${EMPRESA_COTACAO.razao}`, `CNPJ: ${EMPRESA_COTACAO.cnpj}`, `IE: ${EMPRESA_COTACAO.ie}`, EMPRESA_COTACAO.endereco];
+      dirD.forEach((txt, i) => { const c = ws.getCell(`D${6 + i}`); c.value = txt; c.alignment = { horizontal: "right" }; if (i === 0) c.font = { bold: true }; });
+      const em = ws.getCell("D11"); em.value = { text: EMPRESA_COTACAO.email, hyperlink: `mailto:${EMPRESA_COTACAO.email}` }; em.font = { underline: true, color: { argb: "FF0563C1" } }; em.alignment = { horizontal: "right" };
+      const entrega = ["Dados de Entrega", ...EMPRESA_COTACAO.entrega];
+      entrega.forEach((txt, i) => { const c = ws.getCell(`F${6 + i}`); c.value = txt; c.alignment = { horizontal: "right" }; if (i === 0) c.font = { bold: true }; });
       for (let r = 6; r <= 12; r++) {
         for (let col = 2; col <= 8; col++) {
           const c = ws.getCell(r, col);
@@ -197,7 +200,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
         c.border = { top: fino, bottom: fino, left: fino, right: fino };
       });
       const ini = 17;
-      const linhasTotal = lista.length + 5;   // 5 linhas em branco no fim, como no modelo
+      const linhasTotal = lista.length + 3;   // algumas linhas em branco no fim, como no modelo
       for (let i = 0; i < linhasTotal; i++) {
         const r = ini + i; const c = lista[i];
         const vals = c ? [String(c.mtr_id || "").startsWith("MANUAL") ? c.mtr_id : `#MTR${c.mtr_id}`, "", c.nome, Number(c.qtd_com_10) || Number(c.qtd_necessaria) || 0, c.unidade || "Un", "", null] : ["", "", "", "", "", "", null];
@@ -1100,7 +1103,8 @@ const btn = { border: "none", borderRadius: 4, padding: "7px 14px", fontSize: 12
 // Dados fixos de faturamento e entrega que vão no cabeçalho da planilha de cotação
 const EMPRESA_COTACAO = {
   razao: "ÓRBITA VALVERDE CRIATIVIDADE LTDA", cnpj: "62.158.894/000280", ie: "278.574.381.110",
-  endereco: "Rua Vaticano, 92  Jd. Fontana  Cotia  SP 06713040", email: "contato@orbitamaker.cc",
+  endereco: "Rua Vaticano, 92  Jd. Fontana  Cotia  SP 06713040", email: "financeiro@orbitamaker.cc",
+  entrega: ["Rua Indochina, 143 ", "Jd. Fontana Cotia  SP 06713040"],
 };
 
 function ConfigCotacao({ qtd, grupo, onFechar, onGerar }) {
