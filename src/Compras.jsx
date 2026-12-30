@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Estoque from "./Estoque";
+import { LOGO_COTACAO } from "./logoCotacao";
 import { supabase } from "./supabaseClient";
 import { lerPPI, qtdNecessaria, qtdCom10, projetosDoInsumo } from "./comprasPPI";
 
@@ -93,6 +94,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
   const [editandoFases, setEditandoFases] = useState(false);
   const [novo, setNovo] = useState(false);
   const [encerrando, setEncerrando] = useState(false);
+  const [cotacaoCfg, setCotacaoCfg] = useState(false);
   const [versaoHist, setVersaoHist] = useState(0);
   const [responsaveis, setResponsaveis] = useState([]);
   const [respFiltro, setRespFiltro] = useState("");
@@ -137,48 +139,90 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
     return data;
   }
 
-  // Planilha para o fornecedor cotar: usa os filtros da tela (ex.: grupo Eletro-eletrônica) e a quantidade já com os 10%
-  async function gerarPlanilhaCotacao() {
+  // Planilha de "Solicitação de Orçamento" (modelo da Mundo Maker): itens do filtro atual, quantidade já com os 10%
+  async function gerarPlanilhaCotacao(cfg) {
     const fim = fasesFim(fases);
     const lista = filtrados.filter((c) => !fim.has(c.status))
-      .sort((a, b) => (a.grupo || "").localeCompare(b.grupo || "", "pt-BR") || (a.nome_fantasia || a.nome || "").localeCompare(b.nome_fantasia || b.nome || "", "pt-BR"));
+      .sort((a, b) => (a.grupo || "").localeCompare(b.grupo || "", "pt-BR") || (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
     if (!lista.length) { alert("Não há itens em aberto neste filtro para cotar."); return; }
     try {
       const ExcelJS = (await import("exceljs")).default;
       const { saveAs } = await import("file-saver");
       const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet("Cotação");
-      const hoje = new Date().toLocaleDateString("pt-BR");
-      ws.addRow(["Mundo Maker — Solicitação de cotação"]).font = { bold: true, size: 14 };
-      ws.addRow([`Gerado em ${hoje}${grupo ? ` · Grupo: ${grupo}` : ""} · ${lista.length} item(ns)`]).font = { italic: true, color: { argb: "FF666666" }, size: 10 };
-      ws.addRow(["Fornecedor:", "", "Contato:", "", "Validade da proposta:", ""]).font = { bold: true };
-      ws.addRow(["Preencha as colunas em amarelo (marca, valor unitário, prazo de entrega e observações). O valor total é calculado sozinho."]).font = { size: 10, color: { argb: "FF888888" } };
-      ws.addRow([]);
-      const cab = ws.addRow(["Nº", "Item", "Especificação / descrição", "Unidade", "Quantidade", "Marca / modelo ofertado", "Valor unitário (R$)", "Valor total (R$)", "Prazo de entrega", "Observações"]);
-      cab.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF111111" } }; c.alignment = { horizontal: "center", vertical: "middle", wrapText: true }; });
-      cab.height = 30;
-      const linhaIni = cab.number + 1;
-      lista.forEach((c, i) => {
-        const q = Number(c.qtd_com_10) || Number(c.qtd_necessaria) || 0;
-        const espec = [c.especificacao, c.link ? `Referência: ${c.link}` : ""].filter(Boolean).join("\n");
-        const r = ws.addRow([i + 1, c.nome_fantasia || c.nome, espec, c.unidade || "Un", q, "", "", { formula: `IF(G${linhaIni + i}="","",E${linhaIni + i}*G${linhaIni + i})` }, "", ""]);
-        r.alignment = { vertical: "top", wrapText: true };
-        [1, 4, 5].forEach((k) => { r.getCell(k).alignment = { horizontal: "center", vertical: "top", wrapText: true }; });
-        [6, 7, 9, 10].forEach((k) => { r.getCell(k).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF9C4" } }; });
-        r.getCell(7).numFmt = '"R$" #,##0.00'; r.getCell(8).numFmt = '"R$" #,##0.00';
-        r.eachCell((cell) => { cell.border = { top: { style: "thin", color: { argb: "FFDDDDDD" } }, bottom: { style: "thin", color: { argb: "FFDDDDDD" } }, left: { style: "thin", color: { argb: "FFDDDDDD" } }, right: { style: "thin", color: { argb: "FFDDDDDD" } } }; });
+      const ws = wb.addWorksheet("Orçamento", { views: [{ showGridLines: false }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+      [1.4, 19.6, 18, 100, 17, 15.7, 20, 16, 1.7].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+      const fino = { style: "thin", color: { argb: "FF000000" } };
+      const MOEDA = '_-"R$" * #,##0.00_-;-"R$" * #,##0.00_-;_-"R$" * "-"??_-;_-@_-';
+
+      // faixa verde com o título e o logo
+      ws.mergeCells("B2:H4");
+      const t = ws.getCell("B2");
+      t.value = "Solicitação de Orçamento";
+      t.font = { bold: true, size: 14 };
+      t.alignment = { horizontal: "center", vertical: "middle" };
+      ["B2", "C2", "D2", "E2", "F2", "G2", "H2", "B3", "H3", "B4", "C4", "D4", "E4", "F4", "G4", "H4"].forEach((a) => { ws.getCell(a).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF00E80F" } }; });
+      const img = wb.addImage({ base64: LOGO_COTACAO, extension: "jpeg" });
+      ws.addImage(img, { tl: { col: 7.35, row: 1.08 }, ext: { width: 58, height: 58 } });
+
+      // dados do pedido (esquerda) e faturamento/entrega (direita)
+      const esq = [["Data: ", new Date()], ["Solicitante: ", nome || usuario || ""], ["Linha:", cfg.linha], ["Prazo de Entrega: ", cfg.prazoEntrega],
+        ["Forma de Pagamento: ", cfg.formaPgto], ["Prazo de Pagamento: ", cfg.prazoPgto], ["Qtde Parcelas: ", cfg.parcelas === "" ? "" : Number(cfg.parcelas) || cfg.parcelas]];
+      esq.forEach(([rot, v], i) => {
+        ws.getCell(`B${6 + i}`).value = rot;
+        const c = ws.getCell(`D${6 + i}`); c.value = v; c.alignment = { horizontal: "left" };
+        if (v instanceof Date) c.numFmt = "dd/mm/yyyy hh:mm";
       });
-      const linhaFim = linhaIni + lista.length - 1;
-      const tot = ws.addRow(["", "TOTAL", "", "", "", "", "", { formula: `SUM(H${linhaIni}:H${linhaFim})` }, "", ""]);
-      tot.font = { bold: true }; tot.getCell(8).numFmt = '"R$" #,##0.00';
-      ws.addRow([]);
-      ws.addRow(["Frete (R$):", "", "Condições de pagamento:", "", "Prazo geral de entrega:", ""]).font = { bold: true };
-      [6, 28, 48, 9, 12, 26, 16, 16, 16, 28].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
-      ws.views = [{ state: "frozen", ySplit: cab.number }];
+      const dir = ["Dados de Faturamento e Entrega", `RAZÃO SOCIAL: ${EMPRESA_COTACAO.razao}`, `CNPJ: ${EMPRESA_COTACAO.cnpj}`, `IE: ${EMPRESA_COTACAO.ie}`, EMPRESA_COTACAO.endereco, EMPRESA_COTACAO.email];
+      dir.forEach((txt, i) => { const c = ws.getCell(`F${6 + i}`); c.value = txt; c.alignment = { horizontal: "left" }; if (i === 0) c.font = { bold: true }; });
+      for (let r = 6; r <= 12; r++) {
+        for (let col = 2; col <= 8; col++) {
+          const c = ws.getCell(r, col);
+          c.border = { top: r === 6 ? fino : undefined, bottom: r === 12 ? fino : undefined, left: col === 2 ? fino : undefined, right: col === 8 ? fino : undefined };
+        }
+      }
+
+      // faixa preta "Dados da solicitação"
+      ws.mergeCells("B14:H14");
+      const f = ws.getCell("B14");
+      f.value = "Dados da solicitação";
+      f.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      f.alignment = { horizontal: "center", vertical: "middle" };
+      f.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF000000" } };
+
+      // tabela
+      const cab = ["Código Interno", "Código Fornecedor", "Descrição", "Qtde de Compra", "Medida", "Custo Unitário", "Custo Total"];
+      cab.forEach((h, i) => {
+        const c = ws.getCell(16, 2 + i); c.value = h; c.font = { bold: true, size: 10 };
+        c.alignment = { horizontal: i === 2 ? "left" : "center", vertical: "middle" };
+        c.border = { top: fino, bottom: fino, left: fino, right: fino };
+      });
+      const ini = 17;
+      const linhasTotal = lista.length + 5;   // 5 linhas em branco no fim, como no modelo
+      for (let i = 0; i < linhasTotal; i++) {
+        const r = ini + i; const c = lista[i];
+        const vals = c ? [String(c.mtr_id || "").startsWith("MANUAL") ? c.mtr_id : `#MTR${c.mtr_id}`, "", c.nome, Number(c.qtd_com_10) || Number(c.qtd_necessaria) || 0, c.unidade || "Un", "", null] : ["", "", "", "", "", "", null];
+        vals.forEach((v, k) => {
+          const cell = ws.getCell(r, 2 + k);
+          if (k === 6) cell.value = { formula: `G${r}*E${r}` }; else if (v !== "") cell.value = v;
+          cell.border = { top: fino, bottom: fino, left: fino, right: fino };
+          cell.alignment = { horizontal: k === 5 || k === 6 ? "right" : "center", vertical: "middle", wrapText: k === 2 };
+        });
+        const q = ws.getCell(r, 5); if (c) { q.numFmt = "#,##0.##"; } q.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF92D050" } };
+        ws.getCell(r, 7).numFmt = MOEDA; ws.getCell(r, 8).numFmt = MOEDA;
+      }
+      const ultima = ini + linhasTotal - 1;
+      const rf = ultima + 1, rt = ultima + 2;
+      [[rf, "Frete"], [rt, "Total Geral"]].forEach(([r, rot]) => {
+        const g = ws.getCell(r, 7); g.value = rot; g.alignment = { horizontal: "right" }; g.border = { top: fino, bottom: fino, left: fino, right: fino };
+        const h = ws.getCell(r, 8); h.numFmt = MOEDA; h.border = { top: fino, bottom: fino, left: fino, right: fino };
+      });
+      ws.getCell(rt, 8).value = { formula: `SUM(H${ini}:H${ultima})+H${rf}` };
+
       const buffer = await wb.xlsx.writeBuffer();
       saveAs(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
-        `Cotacao_${(grupo || "Geral").replace(/[^A-Za-z0-9À-ú]+/g, "_")}_${hoje.replace(/\//g, "-")}.xlsx`);
-    } catch (e) { console.error(e); alert("Erro ao gerar a planilha: " + e.message); }
+        `Orcamento_${(grupo || cfg.linha || "Geral").toString().replace(/[^A-Za-z0-9À-ú]+/g, "_")}_${new Date().toLocaleDateString("pt-BR").replace(/\//g, "-")}.xlsx`);
+      return true;
+    } catch (e) { console.error(e); alert("Erro ao gerar a planilha: " + e.message); return false; }
   }
 
   function copiarLink() {
@@ -251,7 +295,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
           <button onClick={() => setNovo(true)} style={{ ...btn, background: "#39DF18", color: "#000" }}>＋ Novo card</button>
           {isAdmin && <button onClick={() => setEditandoFases(true)} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>⚙ Fases</button>}
           {vm && <button onClick={copiarLink} title="Link do formulário público de solicitação" style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>🔗 Link do formulário</button>}
-          {!vm && <button onClick={gerarPlanilhaCotacao} title="Excel para enviar ao fornecedor: itens do filtro atual, quantidade já com os 10%" style={{ ...btn, background: "#FFA300", color: "#000" }}>📄 Planilha de cotação</button>}
+          {!vm && <button onClick={() => setCotacaoCfg(true)} title="Excel para enviar ao fornecedor: itens do filtro atual, quantidade já com os 10%" style={{ ...btn, background: "#FFA300", color: "#000" }}>📄 Planilha de cotação</button>}
           {!vm && podeAprovar && <button onClick={() => setEncerrando(true)} title="Arquiva os cards finalizados e o dashboard deste ciclo e começa um quadro novo" style={{ ...btn, background: "#fff", border: "1px solid #c62828", color: "#c62828" }}>⏹ Encerrar ciclo</button>}
           {!vm && <button onClick={() => setImportando(true)} style={{ ...btn, background: "#111", color: "#39DF18" }}>⬆ Importar PPI</button>}
           <button onClick={carregar} style={{ ...btn, background: "#fff", border: "1px solid #ccc", color: "#333" }}>↻</button>
@@ -303,6 +347,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
       )}
       {novo && <NovoCard quadro={quadro} fases={fases} grupos={grupos} usuario={usuario} nome={nome} onFechar={() => setNovo(false)}
         onCriado={(c) => { setCards((l) => [...l, c]); setNovo(false); setAba("quadro"); setAberto(c.id); }} />}
+      {cotacaoCfg && <ConfigCotacao qtd={filtrados.filter((c) => !fasesFim(fases).has(c.status)).length} grupo={grupo} onFechar={() => setCotacaoCfg(false)} onGerar={async (cfg) => { const ok = await gerarPlanilhaCotacao(cfg); if (ok) setCotacaoCfg(false); }} />}
       {encerrando && <EncerrarCiclo cards={cards} fases={fases} onFechar={() => setEncerrando(false)} onOk={() => { setEncerrando(false); setVersaoHist((v) => v + 1); setAba("historico"); carregar(); carregarMovs(); }} />}
       {editandoFases && <EditarFases quadro={quadro} fases={fases} cards={cards} onFechar={() => setEditandoFases(false)} onSalvo={() => { setEditandoFases(false); carregar(); }} />}
       {importando && (
@@ -1051,6 +1096,48 @@ function Solicitacoes({ cards, fases, onAbrir, onAdicionar }) {
 }
 
 const btn = { border: "none", borderRadius: 4, padding: "7px 14px", fontSize: 12, fontWeight: 700, fontFamily: font, cursor: "pointer" };
+
+// Dados fixos de faturamento e entrega que vão no cabeçalho da planilha de cotação
+const EMPRESA_COTACAO = {
+  razao: "ÓRBITA VALVERDE CRIATIVIDADE LTDA", cnpj: "62.158.894/000280", ie: "278.574.381.110",
+  endereco: "Rua Vaticano, 92  Jd. Fontana  Cotia  SP 06713040", email: "contato@orbitamaker.cc",
+};
+
+function ConfigCotacao({ qtd, grupo, onFechar, onGerar }) {
+  const guardado = (() => { try { return JSON.parse(localStorage.getItem("facilite:cotacaoCfg") || "{}"); } catch (e) { return {}; } })();
+  const [c, setC] = useState({ linha: "", prazoEntrega: "", formaPgto: "Boleto", prazoPgto: "30/60/90", parcelas: "3", ...guardado });
+  const [ocupado, setOcupado] = useState(false);
+  const set = (k) => (e) => setC((x) => ({ ...x, [k]: e.target.value }));
+  const inp = { width: "100%", boxSizing: "border-box", padding: "8px 10px", border: "1px solid #ccc", borderRadius: 4, fontSize: 13, fontFamily: font };
+  const lab = { display: "block", fontSize: 11, fontWeight: 700, color: "#555", margin: "10px 0 3px", textTransform: "uppercase" };
+  async function gerar() {
+    setOcupado(true);
+    try { localStorage.setItem("facilite:cotacaoCfg", JSON.stringify({ formaPgto: c.formaPgto, prazoPgto: c.prazoPgto, parcelas: c.parcelas })); } catch (e) { /* sem armazenamento */ }
+    await onGerar(c);
+    setOcupado(false);
+  }
+  return (
+    <div onClick={onFechar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 1200, display: "flex", justifyContent: "center", alignItems: "flex-start", overflowY: "auto", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 10, width: "100%", maxWidth: 480, fontFamily: font, overflow: "hidden" }}>
+        <div style={{ background: "#111", color: "#fff", padding: "12px 20px", fontWeight: 800 }}>Planilha de cotação (Solicitação de Orçamento)</div>
+        <div style={{ padding: 20, fontSize: 13, color: "#444" }}>
+          <div>{qtd} item(ns) em aberto{grupo ? ` do grupo “${grupo}”` : ""} (usa os filtros da tela). A quantidade já inclui os 10%.</div>
+          <label style={lab}>Linha</label><input style={inp} value={c.linha} onChange={set("linha")} placeholder="Ex.: LINHA 1 2027" />
+          <label style={lab}>Prazo de entrega</label><input style={inp} value={c.prazoEntrega} onChange={set("prazoEntrega")} placeholder="Ex.: 15 dias úteis" />
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+            <div><label style={lab}>Forma de pagamento</label><input style={inp} value={c.formaPgto} onChange={set("formaPgto")} /></div>
+            <div><label style={lab}>Prazo de pagamento</label><input style={inp} value={c.prazoPgto} onChange={set("prazoPgto")} /></div>
+            <div><label style={lab}>Qtde parcelas</label><input style={inp} value={c.parcelas} onChange={set("parcelas")} inputMode="numeric" /></div>
+          </div>
+          <div style={{ marginTop: 16, display: "flex", gap: 8 }}>
+            <button onClick={gerar} disabled={ocupado} style={{ ...btn, background: "#111", color: "#39DF18", padding: "10px 18px" }}>{ocupado ? "Gerando…" : "Gerar Excel"}</button>
+            <button onClick={onFechar} style={{ ...btn, background: "#fff", border: "1px solid #ccc", padding: "10px 18px" }}>Cancelar</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function EncerrarCiclo({ cards, fases, onFechar, onOk }) {
   const hoje = new Date().toLocaleDateString("pt-BR");
