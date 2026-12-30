@@ -207,7 +207,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
           cell.border = { top: fino, bottom: fino, left: fino, right: fino };
           cell.alignment = { horizontal: k === 5 || k === 6 ? "right" : "center", vertical: "middle", wrapText: k === 2 };
         });
-        const q = ws.getCell(r, 5); if (c) { q.numFmt = "#,##0.##"; } q.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF92D050" } };
+        const q = ws.getCell(r, 5); if (c) { q.numFmt = Number.isInteger(Number(q.value)) ? "#,##0" : "#,##0.00"; } q.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF92D050" } };
         ws.getCell(r, 7).numFmt = MOEDA; ws.getCell(r, 8).numFmt = MOEDA;
       }
       const ultima = ini + linhasTotal - 1;
