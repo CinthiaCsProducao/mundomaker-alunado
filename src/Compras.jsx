@@ -165,7 +165,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
       ws.addImage(img, { tl: { col: 7.35, row: 1.08 }, ext: { width: 58, height: 58 } });
 
       // dados do pedido (esquerda, valores na coluna C) e Dados de Faturamento / Entrega (direita)
-      const esq = [["Data: ", new Date()], ["Solicitante: ", nome || usuario || ""], ["Linha:", cfg.linha], ["Prazo de Entrega: ", cfg.prazoEntrega],
+      const esq = [["Data: ", new Date()], ["Solicitante: ", nome || usuario || ""], ["Fornecedor:", cfg.fornecedor], ["Prazo de Entrega: ", cfg.prazoEntrega],
         ["Forma de Pagamento: ", cfg.formaPgto], ["Prazo de Pagamento: ", cfg.prazoPgto], ["Qtde Parcelas: ", cfg.parcelas === "" ? "" : Number(cfg.parcelas) || cfg.parcelas]];
       esq.forEach(([rot, v], i) => {
         const l = ws.getCell(`B${6 + i}`); l.value = rot; l.font = { bold: true };
@@ -223,7 +223,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
 
       const buffer = await wb.xlsx.writeBuffer();
       saveAs(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
-        `Orcamento_${(grupo || cfg.linha || "Geral").toString().replace(/[^A-Za-z0-9À-ú]+/g, "_")}_${new Date().toLocaleDateString("pt-BR").replace(/\//g, "-")}.xlsx`);
+        `Orcamento_${(grupo || cfg.fornecedor || "Geral").toString().replace(/[^A-Za-z0-9À-ú]+/g, "_")}_${new Date().toLocaleDateString("pt-BR").replace(/\//g, "-")}.xlsx`);
       return true;
     } catch (e) { console.error(e); alert("Erro ao gerar a planilha: " + e.message); return false; }
   }
@@ -1109,7 +1109,7 @@ const EMPRESA_COTACAO = {
 
 function ConfigCotacao({ qtd, grupo, onFechar, onGerar }) {
   const guardado = (() => { try { return JSON.parse(localStorage.getItem("facilite:cotacaoCfg") || "{}"); } catch (e) { return {}; } })();
-  const [c, setC] = useState({ linha: "", prazoEntrega: "", formaPgto: "Boleto", prazoPgto: "30/60/90", parcelas: "3", ...guardado });
+  const [c, setC] = useState({ fornecedor: "", prazoEntrega: "", formaPgto: "Boleto", prazoPgto: "30/60/90", parcelas: "3", ...guardado });
   const [ocupado, setOcupado] = useState(false);
   const set = (k) => (e) => setC((x) => ({ ...x, [k]: e.target.value }));
   const inp = { width: "100%", boxSizing: "border-box", padding: "8px 10px", border: "1px solid #ccc", borderRadius: 4, fontSize: 13, fontFamily: font };
@@ -1126,7 +1126,7 @@ function ConfigCotacao({ qtd, grupo, onFechar, onGerar }) {
         <div style={{ background: "#111", color: "#fff", padding: "12px 20px", fontWeight: 800 }}>Planilha de cotação (Solicitação de Orçamento)</div>
         <div style={{ padding: 20, fontSize: 13, color: "#444" }}>
           <div>{qtd} item(ns) em aberto{grupo ? ` do grupo “${grupo}”` : ""} (usa os filtros da tela). A quantidade já inclui os 10%.</div>
-          <label style={lab}>Linha</label><input style={inp} value={c.linha} onChange={set("linha")} placeholder="Ex.: LINHA 1 2027" />
+          <label style={lab}>Fornecedor</label><input style={inp} value={c.fornecedor} onChange={set("fornecedor")} placeholder="Nome do fornecedor" />
           <label style={lab}>Prazo de entrega</label><input style={inp} value={c.prazoEntrega} onChange={set("prazoEntrega")} placeholder="Ex.: 15 dias úteis" />
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <div><label style={lab}>Forma de pagamento</label><input style={inp} value={c.formaPgto} onChange={set("formaPgto")} /></div>
