@@ -170,7 +170,7 @@ export default function Compras({ quadro = "producao", onVoltar, semVoltar, usua
       esq.forEach(([rot, v], i) => {
         const l = ws.getCell(`B${6 + i}`); l.value = rot; l.font = { bold: true };
         const c = ws.getCell(`C${6 + i}`); c.value = v; c.alignment = { horizontal: "left", indent: 1 };
-        if (v instanceof Date) c.numFmt = "dd/mm/yyyy hh:mm";
+        if (v instanceof Date) c.numFmt = "dd/mm/yyyy";
       });
       const dirD = ["Dados de Faturamento ", `RAZÃO SOCIAL: ${EMPRESA_COTACAO.razao}`, `CNPJ: ${EMPRESA_COTACAO.cnpj}`, `IE: ${EMPRESA_COTACAO.ie}`, EMPRESA_COTACAO.endereco];
       dirD.forEach((txt, i) => { const c = ws.getCell(`D${6 + i}`); c.value = txt; c.alignment = { horizontal: "right" }; if (i === 0) c.font = { bold: true }; });
